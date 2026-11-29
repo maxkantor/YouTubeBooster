@@ -42,6 +42,21 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-11-29 — COOK-001 deliverability pause; named batch still awaiting owner
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep**. EXP-004 **Inconclusive**. EXP-001 **Inconclusive** (0 checkout_started in 7d, 0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through **2026-11-28**: **0** checkout_started events, **0** verified product-attributed customers). |
+| Blocker removed | Cloud Agent funnel snapshot lost CRM when `aws` missing and CRM helpers used bare `aws` — wired `spawnAws` in `crm-entitlements.mjs`, `load-crm-acquisition.mjs`, `notify-admin-email.mjs` (lock exception: growth automation reliability). |
+| Distribution | **Not executed.** COOK-001 **`DELIVERABILITY SAFETY PAUSE`** (`health_stop:unsubscribe_rate`). SES accepted this run: **0**. Prepared send package unchanged: `APR-20261127-cook001-two` → `docs/growth/outreach/2026-11-27-cook001-named-send-approval.md` (2 public mailto channels). CRM `needsApproval`: **0** — named batch is file-prepared, not in Approvals queue. |
+| GA4 7d (events) | session_start **28** · audit_started **5** · audit_completed **5** · pricing_viewed **4** · checkout_started **0** (data-through **2026-11-28** ET). |
+| GA4 30d (events) | session_start **694** · audit_started **16** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0**. |
+| Owner approval | **Blocking:** clear deliverability pause when metrics warrant; reply **APPROVE `APR-20261127-cook001-two`** to authorize the two named sends after unpause. |
+| Evaluation date | EXP-002 next: first verified customer or **2026-12-07**. EXP-004 next: deliverability unpause + first post-pause click or 10 new sends. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
