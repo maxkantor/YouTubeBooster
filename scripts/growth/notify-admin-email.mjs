@@ -19,6 +19,7 @@
  * Never prints secret values. Exits non-zero if send fails.
  */
 import { spawnSync } from 'node:child_process';
+import { spawnAws } from './lib/aws-cli.mjs';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -40,7 +41,7 @@ function getSsm(name, withDecryption = false) {
     'text'
   ];
   if (withDecryption) args.splice(4, 0, '--with-decryption');
-  const r = spawnSync('aws', args, { encoding: 'utf8' });
+  const r = spawnAws(args);
   if (r.status !== 0) {
     throw new Error(`SSM get failed for ${name}`);
   }
