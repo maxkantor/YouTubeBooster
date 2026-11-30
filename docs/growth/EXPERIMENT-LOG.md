@@ -42,6 +42,20 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-11-30 — Production OK; COOK-001 paused; CRM aws-cli resolver
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (next eval **2026-12-07** or first verified customer). EXP-004 **Inconclusive** (lifetime 60 sent, 1 click, 0 paid). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through **2026-11-29**: 0 checkout_started events, 0 verified product-attributed customers). |
+| Blocker removed | Funnel snapshot CRM/entitlements failed when `aws` was not on PATH — wired `spawnAws` in `load-crm-acquisition.mjs` and `crm-entitlements.mjs`. |
+| Distribution | **Not executed.** COOK-001 `health_stop:unsubscribe_rate` (**DELIVERABILITY SAFETY PAUSE**). SES accepted this run: **0**. CRM `needsApproval`: **0**. Prepared named batch remains `APR-20261127-cook001-two` (`docs/growth/outreach/2026-11-27-cook001-named-send-approval.md`, B01/B02) after owner unpause. Weekday dry-run probed @thedefineddish + @lovelemonsfood (official mailto) but send blocked by pause. |
+| GA4 7d (events) | session_start **30** · audit_started **6** · audit_completed **6** · pricing_viewed **5** · checkout_started **0** (data-through **2026-11-29** ET). |
+| GA4 30d (events) | session_start **690** · audit_started **17** · checkout_started **3**. |
+| Verified customers | **0** existing · **0** observed in window · **0** experiment-attributed · **0** acquired this run. Verified revenue **$0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0**. |
+| Owner action | Clear **DELIVERABILITY SAFETY PAUSE** on COOK-001; optional **APPROVE** `APR-20261127-cook001-two` for B01/B02 after unpause. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
