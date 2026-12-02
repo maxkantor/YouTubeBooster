@@ -42,6 +42,20 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-02 — COOK-001 deliverability pause (distribution blocked)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-001 **Inconclusive** (0 verified payments). EXP-002 **Keep** (next eval **2026-12-07** or first verified customer). EXP-004 **Keep** (collecting; 1 lifetime click, 0 outreach-attributed audits). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through **2026-12-01**: 0 checkout_started events, 0 verified product-attributed customers). Distribution blocked by **DELIVERABILITY SAFETY PAUSE**. |
+| Distribution | **Not executed.** COOK-001 weekday path `health_stop:unsubscribe_rate`. SES accepted this run: **0**. CRM `needsApproval` **0** (no blocking named-send approval). Dry-run: 9 contact probes, **6** official mailto drafted; send eligible **0** while paused. |
+| Exact next action | Owner reviews unsubscribe-rate pause; then resume automatic COOK-001 weekday sends (limit 100/day) to qualified mailto inventory. |
+| GA4 7d (events) | session_start **43** · audit_started **6** · audit_completed **6** · pricing_viewed **8** · checkout_started **0** (data-through **2026-12-01** ET). |
+| GA4 30d (events) | session_start **684** · audit_started **18** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0**. |
+| New customers acquired by this run | **0** |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
