@@ -42,6 +42,21 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-03 — COOK-001 deliverability pause (AWS CLI env fix on pod)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (next eval **2026-12-07**). EXP-004 **Inconclusive** (deliverability pause; lifetime sent 60, clicked 1). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through 2026-12-02: 0 checkout_started events, 0 verified product-attributed customers). |
+| Blocker removed | Growth pod lacked `aws` on PATH — installed `awscli` to `~/.local/bin` so SSM/CRM snapshots and COOK-001 runner succeed (no app deploy). |
+| Distribution | **Not executed.** COOK-001 live `weekday-send` + dry-run probe: **health_stop:unsubscribe_rate** (DELIVERABILITY SAFETY PAUSE). SES accepted this run: **0**. CRM `needsApproval`: **0** (no new named-send package). |
+| GA4 7d (events) | session_start **41** · audit_started **4** · audit_completed **4** · pricing_viewed **8** · checkout_started **0** (data-through **2026-12-02** ET). |
+| GA4 30d (events) | session_start **672** · audit_started **18** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0**. |
+| Owner action | Review **DELIVERABILITY SAFETY PAUSE** (unsubscribe_rate) before re-enabling COOK-001 automatic sends; preserve thresholds until owner-authorized resume. |
+| Evaluation date | EXP-002 next: **2026-12-07**. EXP-004 next: after unpause + healthy send sample or first outreach click. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
