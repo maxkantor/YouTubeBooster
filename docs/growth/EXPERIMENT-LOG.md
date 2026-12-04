@@ -42,6 +42,20 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-04 — COOK-001 deliverability pause (Cursor automation)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (eval 2026-12-04). EXP-004 **Inconclusive** (eval 2026-12-04). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through 2026-12-03: 0 checkout_started events, 0 verified product-attributed customers). |
+| Distribution | **Not executed.** COOK-001 **DELIVERABILITY SAFETY PAUSE** (`health_stop:unsubscribe_rate`). SES accepted this run: **0**. Prospect migration/drafts: **5** drafts refreshed (inventory); SES blocked before send. CRM **needsApproval: 0** — no named-send blocking package. |
+| GA4 7d (events) | session_start **39** · audit_started **4** · audit_completed **4** · pricing_viewed **8** · checkout_started **0** (data-through **2026-12-03** ET). |
+| GA4 30d (events) | session_start **663** · audit_started **18** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0**. |
+| Owner action | Review unsubscribe-rate deliverability pause before re-enabling COOK-001 automatic sends (do not clear pause without evidence). |
+| Evaluation date | EXP-002 next: first verified customer or lock review. EXP-004 next: first outreach-attributed payment or after unpause + 10 healthy sends. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
