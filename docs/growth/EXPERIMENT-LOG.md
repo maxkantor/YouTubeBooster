@@ -42,6 +42,19 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-05 — COOK-001 deliverability pause (distribution blocked)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (next eval **2026-12-07** or first verified customer). EXP-004 **Keep** (collecting; 60 lifetime sends, 1 click, 0 paid). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through **2026-12-04**: 0 checkout_started events, 0 verified product-attributed customers). Outreach paused: **DELIVERABILITY SAFETY PAUSE** (`health_stop:unsubscribe_rate`). |
+| Distribution | **Not executed.** COOK-001 weekday path attempted (dry-run + live send gate): **SES accepted this run: 0** (`stopReason`: DELIVERABILITY_PAUSE). `needsApproval`: **0** — no named-recipient blocking queue. |
+| Next when unpaused | **6** qualified-unsent with verified public mailto ready (dry-run handles include @pinchofyum, @mynewroots, @itdoesnttastelikechicken, @whatsgabycooking, @thedefineddish, @lovelemonsfood). Owner must review unsubscribe-rate pause before automatic sends resume. |
+| GA4 7d (events) | session_start **46** · audit_started **3** · audit_completed **3** · pricing_viewed **9** · checkout_started **0** (data-through **2026-12-04** ET). |
+| GA4 30d (events) | session_start **673** · audit_started **17** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0**. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
