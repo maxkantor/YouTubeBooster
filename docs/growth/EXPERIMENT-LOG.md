@@ -42,6 +42,20 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-06 — Saturday: COOK-001 deliverability pause (SES 0)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 eval **due 2026-12-07** (not evaluated today; treatment unchanged). COOK-001 **DELIVERABILITY SAFETY PAUSE** (`health_stop:unsubscribe_rate`). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through **2026-12-05** ET: **0** checkout_started events, **0** verified product-attributed customers). |
+| Distribution | **Not executed.** SES accepted this run: **0**. Channel attempted: approved SES outreach (COOK-001). CRM `needsApproval`: **0** — no new named-batch blocking package. |
+| GA4 7d (events) | session_start **40** · audit_started **3** · audit_completed **3** · pricing_viewed **10** · checkout_started **0** (data-through **2026-12-05** ET). |
+| GA4 30d (events) | session_start **673** · audit_started **17** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0** (API summary this run). |
+| Owner action | Review deliverability pause before re-enabling sends (owner-authorized only). |
+| Admin email | `010001a24b3fa03b-f879b858-8a43-44ff-95d1-93d6cf7df3ba-000000` |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
