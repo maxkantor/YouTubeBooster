@@ -28,6 +28,10 @@ public interface ICreatorAcquisitionStore
     Task ForceClaimIdempotencyKeysAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken);
     Task SaveCampaignFlagsAsync(string campaign, bool marketingSendingEnabled, bool complaintPause, CancellationToken cancellationToken);
     Task<(bool SendingEnabled, bool ComplaintPause)> GetCampaignFlagsAsync(string campaign, CancellationToken cancellationToken);
+    Task<DateTimeOffset?> GetPauseStartedAtAsync(string campaign, CancellationToken cancellationToken);
+    Task SaveDeliverabilitySnapshotAsync(string campaign, AcqDeliverabilitySnapshot snapshot, CancellationToken cancellationToken);
+    Task<AcqDeliverabilitySnapshot?> GetDeliverabilitySnapshotAsync(string campaign, CancellationToken cancellationToken);
+    Task SaveAdminActionAsync(string campaign, string action, string actor, string detailJson, CancellationToken cancellationToken);
     Task<AcqRampPersist> GetRampAsync(string campaign, CancellationToken cancellationToken);
     Task SaveRampAsync(string campaign, AcqRampPersist ramp, CancellationToken cancellationToken);
     Task SaveCohortRunAsync(string campaign, string runId, string json, CancellationToken cancellationToken);
@@ -39,9 +43,11 @@ public sealed class InMemoryCreatorAcquisitionStore : ICreatorAcquisitionStore
     private readonly ConcurrentDictionary<string, AcqProspectRecord> _byId = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, AcqApprovalRecord> _approvals = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _idempotency = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, (bool Sending, bool Pause)> _flags = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (bool Sending, bool Pause, DateTimeOffset? PauseStartedAt)> _flags = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, AcqRampPersist> _ramps = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _cohorts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, AcqDeliverabilitySnapshot> _health = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, string> _adminActions = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ConcurrentDictionary<string, string> _bySesMessageId = new(StringComparer.OrdinalIgnoreCase);
 
@@ -164,14 +170,46 @@ public sealed class InMemoryCreatorAcquisitionStore : ICreatorAcquisitionStore
 
     public Task SaveCampaignFlagsAsync(string campaign, bool marketingSendingEnabled, bool complaintPause, CancellationToken cancellationToken)
     {
-        _flags[campaign] = (marketingSendingEnabled, complaintPause);
+        DateTimeOffset? started = null;
+        if (_flags.TryGetValue(campaign, out var prior))
+            started = prior.PauseStartedAt;
+        if (complaintPause && started is null)
+            started = DateTimeOffset.UtcNow;
+        if (!complaintPause)
+            started = null;
+        _flags[campaign] = (marketingSendingEnabled, complaintPause, started);
         return Task.CompletedTask;
     }
 
     public Task<(bool SendingEnabled, bool ComplaintPause)> GetCampaignFlagsAsync(string campaign, CancellationToken cancellationToken)
     {
-        if (_flags.TryGetValue(campaign, out var v)) return Task.FromResult(v);
+        if (_flags.TryGetValue(campaign, out var v)) return Task.FromResult((v.Sending, v.Pause));
         return Task.FromResult((false, false));
+    }
+
+    public Task<DateTimeOffset?> GetPauseStartedAtAsync(string campaign, CancellationToken cancellationToken)
+    {
+        if (_flags.TryGetValue(campaign, out var v)) return Task.FromResult(v.PauseStartedAt);
+        return Task.FromResult<DateTimeOffset?>(null);
+    }
+
+    public Task SaveDeliverabilitySnapshotAsync(string campaign, AcqDeliverabilitySnapshot snapshot, CancellationToken cancellationToken)
+    {
+        _health[campaign] = snapshot;
+        return Task.CompletedTask;
+    }
+
+    public Task<AcqDeliverabilitySnapshot?> GetDeliverabilitySnapshotAsync(string campaign, CancellationToken cancellationToken)
+    {
+        if (_health.TryGetValue(campaign, out var snap)) return Task.FromResult<AcqDeliverabilitySnapshot?>(snap);
+        return Task.FromResult<AcqDeliverabilitySnapshot?>(null);
+    }
+
+    public Task SaveAdminActionAsync(string campaign, string action, string actor, string detailJson, CancellationToken cancellationToken)
+    {
+        _adminActions[$"{campaign}#{DateTimeOffset.UtcNow:O}#{action}"] =
+            JsonSerializer.Serialize(new { campaign, action, actor, detailJson, at = DateTimeOffset.UtcNow }, AcqJson.Options);
+        return Task.CompletedTask;
     }
 
     public Task<AcqRampPersist> GetRampAsync(string campaign, CancellationToken cancellationToken)
@@ -509,16 +547,36 @@ public sealed class DynamoCreatorAcquisitionStore : ICreatorAcquisitionStore
 
     public async Task SaveCampaignFlagsAsync(string campaign, bool marketingSendingEnabled, bool complaintPause, CancellationToken cancellationToken)
     {
+        var existing = await _db.GetItemAsync(new GetItemRequest
+        {
+            TableName = Table,
+            Key = new Dictionary<string, AttributeValue>
+            {
+                ["pk"] = S($"ACQFLAGS#{campaign}"),
+                ["sk"] = S("META")
+            }
+        }, cancellationToken);
+        var priorPause = string.Equals(existing.Item?.GetValueOrDefault("pause")?.S, "true", StringComparison.OrdinalIgnoreCase);
+        var pauseStarted = existing.Item?.GetValueOrDefault("pauseStartedAt")?.S;
+        if (complaintPause && !priorPause)
+            pauseStarted = DateTimeOffset.UtcNow.ToString("O");
+        if (!complaintPause)
+            pauseStarted = null;
+
+        var item = new Dictionary<string, AttributeValue>
+        {
+            ["pk"] = S($"ACQFLAGS#{campaign}"),
+            ["sk"] = S("META"),
+            ["sending"] = S(marketingSendingEnabled ? "true" : "false"),
+            ["pause"] = S(complaintPause ? "true" : "false")
+        };
+        if (!string.IsNullOrWhiteSpace(pauseStarted))
+            item["pauseStartedAt"] = S(pauseStarted);
+
         await _db.PutItemAsync(new PutItemRequest
         {
             TableName = Table,
-            Item = new Dictionary<string, AttributeValue>
-            {
-                ["pk"] = S($"ACQFLAGS#{campaign}"),
-                ["sk"] = S("META"),
-                ["sending"] = S(marketingSendingEnabled ? "true" : "false"),
-                ["pause"] = S(complaintPause ? "true" : "false")
-            }
+            Item = item
         }, cancellationToken);
     }
 
@@ -536,6 +594,75 @@ public sealed class DynamoCreatorAcquisitionStore : ICreatorAcquisitionStore
         var sending = string.Equals(res.Item?.GetValueOrDefault("sending")?.S, "true", StringComparison.OrdinalIgnoreCase);
         var pause = string.Equals(res.Item?.GetValueOrDefault("pause")?.S, "true", StringComparison.OrdinalIgnoreCase);
         return (sending, pause);
+    }
+
+    public async Task<DateTimeOffset?> GetPauseStartedAtAsync(string campaign, CancellationToken cancellationToken)
+    {
+        var res = await _db.GetItemAsync(new GetItemRequest
+        {
+            TableName = Table,
+            Key = new Dictionary<string, AttributeValue>
+            {
+                ["pk"] = S($"ACQFLAGS#{campaign}"),
+                ["sk"] = S("META")
+            }
+        }, cancellationToken);
+        var raw = res.Item?.GetValueOrDefault("pauseStartedAt")?.S;
+        if (DateTimeOffset.TryParse(raw, out var at)) return at;
+        return null;
+    }
+
+    public async Task SaveDeliverabilitySnapshotAsync(string campaign, AcqDeliverabilitySnapshot snapshot, CancellationToken cancellationToken)
+    {
+        await _db.PutItemAsync(new PutItemRequest
+        {
+            TableName = Table,
+            Item = new Dictionary<string, AttributeValue>
+            {
+                ["pk"] = S($"ACQHEALTH#{campaign}"),
+                ["sk"] = S("META"),
+                ["payload"] = S(JsonSerializer.Serialize(snapshot, AcqJson.Options)),
+                ["updatedAt"] = S(DateTimeOffset.UtcNow.ToString("O"))
+            }
+        }, cancellationToken);
+    }
+
+    public async Task<AcqDeliverabilitySnapshot?> GetDeliverabilitySnapshotAsync(string campaign, CancellationToken cancellationToken)
+    {
+        var res = await _db.GetItemAsync(new GetItemRequest
+        {
+            TableName = Table,
+            Key = new Dictionary<string, AttributeValue>
+            {
+                ["pk"] = S($"ACQHEALTH#{campaign}"),
+                ["sk"] = S("META")
+            }
+        }, cancellationToken);
+        var json = res.Item?.GetValueOrDefault("payload")?.S;
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        return JsonSerializer.Deserialize<AcqDeliverabilitySnapshot>(json, AcqJson.Options);
+    }
+
+    public async Task SaveAdminActionAsync(string campaign, string action, string actor, string detailJson, CancellationToken cancellationToken)
+    {
+        var id = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}"[..24];
+        await _db.PutItemAsync(new PutItemRequest
+        {
+            TableName = Table,
+            Item = new Dictionary<string, AttributeValue>
+            {
+                ["pk"] = S($"ACQADMIN#{campaign}"),
+                ["sk"] = S($"ACTION#{id}"),
+                ["payload"] = S(JsonSerializer.Serialize(new
+                {
+                    campaign,
+                    action,
+                    actor,
+                    detailJson,
+                    at = DateTimeOffset.UtcNow
+                }, AcqJson.Options))
+            }
+        }, cancellationToken);
     }
 
     public async Task<AcqRampPersist> GetRampAsync(string campaign, CancellationToken cancellationToken)

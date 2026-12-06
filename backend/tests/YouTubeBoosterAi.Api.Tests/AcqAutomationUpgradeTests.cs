@@ -660,6 +660,98 @@ public class AcqAutomationUpgradeTests
     }
 
     [Fact]
+    public void SendLaneFor_UnderSafetyPause_StillCountsPrepReadyInventory()
+    {
+        var p = ReadyToSend("lane-1", "ready@channel.test", "UCready") with
+        {
+            OutreachStatus = "draft_ready",
+            ApprovalId = null
+        };
+        var paused = new AcqCampaignState(
+            true, true, 100, null, 0, "addr", "from@x.com", "YouTubeBooster AI", "from@x.com", null,
+            100, false, 14, 10, true, "unsubscribe_rate", true);
+        var lane = CreatorAcquisitionService.SendLaneFor(p, DateTimeOffset.UtcNow, paused, [p]);
+        Assert.Equal("ready_to_send", lane);
+        var gate = CreatorAcquisitionScoring.ExplainSendEligibility(p, DateTimeOffset.UtcNow, paused, false);
+        Assert.False(gate.Ok);
+        Assert.Equal("complaint_pause", gate.Reason);
+    }
+
+    [Fact]
+    public async Task Resume_FailsClosed_WhenUnsubscribeRateStillHigh()
+    {
+        var store = new InMemoryCreatorAcquisitionStore();
+        var (svc, _) = CreateSendingService(store);
+        await svc.EnsureCook001PersistedAsync(CancellationToken.None);
+        var contacted = DateTimeOffset.UtcNow.AddDays(-2);
+        for (var i = 0; i < 30; i++)
+        {
+            await store.UpsertProspectAsync(
+                ReadyToSend($"hist-{i}", $"hist{i}@channel.test", $"UChist{i}") with
+                {
+                    OutreachStatus = "sent",
+                    LastContactedAt = contacted.AddHours(-i),
+                    SuppressionStatus = i == 0 ? "unsubscribed" : "none",
+                    LastSesMessageId = $"ses-{i}",
+                    ApprovalId = null
+                },
+                CancellationToken.None);
+        }
+        await store.SaveCampaignFlagsAsync(CreatorAcquisitionCampaigns.Cook001, true, true, CancellationToken.None);
+        await store.SaveRampAsync(
+            CreatorAcquisitionCampaigns.Cook001,
+            new AcqRampPersist(10, 0, "2026-12-06", "unsubscribe_rate"),
+            CancellationToken.None);
+
+        var (snap, resumed, error) = await svc.TryResumeDeliverabilityAsync(
+            CreatorAcquisitionCampaigns.Cook001, "admin@test", CancellationToken.None);
+        Assert.False(resumed);
+        Assert.False(snap.ResumeEligible);
+        Assert.Equal(AcqAcquisitionStatuses.SafetyPaused, snap.AcquisitionStatus);
+        Assert.Contains("unsubscribe", error ?? snap.ResumeBlocker ?? "", StringComparison.OrdinalIgnoreCase);
+        var flags = await store.GetCampaignFlagsAsync(CreatorAcquisitionCampaigns.Cook001, CancellationToken.None);
+        Assert.True(flags.ComplaintPause);
+    }
+
+    [Fact]
+    public async Task Resume_ClearsStalePause_WhenRatesHealthy()
+    {
+        var store = new InMemoryCreatorAcquisitionStore();
+        var (svc, _) = CreateSendingService(store);
+        await svc.EnsureCook001PersistedAsync(CancellationToken.None);
+        var contacted = DateTimeOffset.UtcNow.AddDays(-2);
+        for (var i = 0; i < 30; i++)
+        {
+            await store.UpsertProspectAsync(
+                ReadyToSend($"ok-{i}", $"ok{i}@channel.test", $"UCok{i}") with
+                {
+                    OutreachStatus = "sent",
+                    LastContactedAt = contacted.AddHours(-i),
+                    SuppressionStatus = "none",
+                    LastSesMessageId = $"ses-ok-{i}",
+                    ApprovalId = null
+                },
+                CancellationToken.None);
+        }
+        await store.SaveCampaignFlagsAsync(CreatorAcquisitionCampaigns.Cook001, true, true, CancellationToken.None);
+        await store.SaveRampAsync(
+            CreatorAcquisitionCampaigns.Cook001,
+            new AcqRampPersist(10, 0, "2026-12-06", "unsubscribe_rate"),
+            CancellationToken.None);
+
+        var (snap, resumed, error) = await svc.TryResumeDeliverabilityAsync(
+            CreatorAcquisitionCampaigns.Cook001, "admin@test", CancellationToken.None);
+        Assert.True(resumed, error);
+        Assert.Null(error);
+        Assert.False(snap.ComplaintPause);
+        Assert.False(snap.Unhealthy);
+        var flags = await store.GetCampaignFlagsAsync(CreatorAcquisitionCampaigns.Cook001, CancellationToken.None);
+        Assert.False(flags.ComplaintPause);
+        var ramp = await store.GetRampAsync(CreatorAcquisitionCampaigns.Cook001, CancellationToken.None);
+        Assert.False(OutreachPolicy.IsDeliverabilitySafetyReason(ramp.BlockReason));
+    }
+
+    [Fact]
     public async Task UnsubscribeRate_HardStopsWeekdaySend_SetsComplaintPause()
     {
         var store = new InMemoryCreatorAcquisitionStore();

@@ -380,3 +380,42 @@ public sealed record AcqRampPersist(
     int SendingDaysAtStage,
     string? LastSendYmdEt,
     string? BlockReason);
+
+/// <summary>
+/// Authoritative unique-recipient deliverability snapshot for Admin recovery UI.
+/// Rates use <see cref="OutreachPolicy.HealthFromProspects"/> (distinct contacted emails).
+/// </summary>
+public sealed record AcqDeliverabilitySnapshot(
+    string Campaign,
+    DateTimeOffset EvaluatedAt,
+    int UniqueContacted,
+    int UniqueBounced,
+    int UniqueComplaints,
+    int UniqueUnsubscribed,
+    double? BounceRate,
+    double? ComplaintRate,
+    double? UnsubscribeRate,
+    bool EnoughSample,
+    bool Unhealthy,
+    string Reason,
+    bool ComplaintPause,
+    string? RampBlockReason,
+    DateTimeOffset? PauseStartedAt,
+    string AcquisitionStatus,
+    bool ResumeEligible,
+    string? ResumeBlocker,
+    double BounceStop = OutreachPolicy.BounceStop,
+    double ComplaintStop = OutreachPolicy.ComplaintStop,
+    double UnsubscribeStop = OutreachPolicy.UnsubscribeStop,
+    int MinSendsForRate = OutreachPolicy.MinSendsForRate
+);
+
+public static class AcqAcquisitionStatuses
+{
+    public const string SafetyPaused = "SAFETY_PAUSED";
+    public const string OwnerPaused = "OWNER_PAUSED";
+    public const string HealthyButNoInventory = "HEALTHY_BUT_NO_INVENTORY";
+    public const string AwaitingApproval = "AWAITING_APPROVAL";
+    public const string EligibleForOwnerAuthorizedResume = "ELIGIBLE_FOR_OWNER_AUTHORIZED_RESUME";
+    public const string Active = "ACTIVE";
+}

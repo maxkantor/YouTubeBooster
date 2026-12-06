@@ -663,9 +663,21 @@ public static class CreatorAcquisitionEndpoints
                 sendEligible = readyLane;
                 approvedEligible = readyLane;
             }
+            var deliveryHealth = OutreachPolicy.HealthFromProspects(rows);
+            var pauseStartedAt = await acq.Store.GetPauseStartedAtAsync(campaign, cancellationToken);
+            var deliverability = CreatorAcquisitionService.BuildDeliverabilitySnapshot(
+                campaign, deliveryHealth, state, pauseStartedAt, readyLane, needsLane);
+            await acq.Store.SaveDeliverabilitySnapshotAsync(campaign, deliverability, cancellationToken);
+
             string? autoPauseReason = null;
             if (state.ComplaintPause || OutreachPolicy.IsDeliverabilitySafetyReason(state.RampBlockReason))
-                autoPauseReason = "DELIVERABILITY SAFETY PAUSE";
+            {
+                var ratePct = deliveryHealth.UnsubscribeRate is double u
+                    ? (u * 100).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "%"
+                    : "n/a";
+                autoPauseReason =
+                    $"DELIVERABILITY SAFETY PAUSE ({deliveryHealth.Reason}: {deliveryHealth.Unsubscribes}/{deliveryHealth.Sent} unsub unique = {ratePct})";
+            }
             else if (!state.MarketingSendingEnabled)
                 autoPauseReason = "CAMPAIGN DISABLED";
             else if (cfg.DryRun)
@@ -679,7 +691,9 @@ public static class CreatorAcquisitionEndpoints
                 && cfg.AutoSend
                 && state.MarketingSendingEnabled
                 && !cfg.DryRun
-                && autoPauseReason is not "CAMPAIGN DISABLED" and not "DELIVERABILITY SAFETY PAUSE" and not "DRY RUN ENABLED";
+                && autoPauseReason is not "CAMPAIGN DISABLED"
+                && autoPauseReason?.StartsWith("DELIVERABILITY SAFETY PAUSE", StringComparison.Ordinal) != true
+                && autoPauseReason is not "DRY RUN ENABLED";
 
             var qualifiedUnsentRows = cookRows.Where(r =>
                 r.PriorityScore >= 70
@@ -733,6 +747,7 @@ public static class CreatorAcquisitionEndpoints
                 autoFollowUps = cfg.AutoFollowUps,
                 automaticSending,
                 automaticPauseReason = autoPauseReason,
+                deliverability,
                 sesMax24HourSend = sesQuota.Available ? sesQuota.Max24HourSend : (int?)null,
                 sesSentLast24Hours = sesQuota.Available ? sesQuota.SentLast24Hours : (int?)null,
                 sesRemaining = sesQuota.Available ? sesQuota.Remaining : (int?)null,
@@ -1030,6 +1045,9 @@ public static class CreatorAcquisitionEndpoints
                 acquisitionStatus = new
                 {
                     campaign = "COOK-001",
+                    statusCode = deliverability.AcquisitionStatus,
+                    resumeEligible = deliverability.ResumeEligible,
+                    resumeBlocker = deliverability.ResumeBlocker,
                     dailyLimit = state.DailyLimit,
                     sentToday,
                     remaining = dailyRemaining,
@@ -1277,7 +1295,34 @@ public static class CreatorAcquisitionEndpoints
             return Results.Ok(new { preview = true, sent = false, marketingSendingEnabled = state.MarketingSendingEnabled, items });
         });
 
+        admin.MapGet("/deliverability", async (
+            string? campaign,
+            ICreatorAcquisitionService acq,
+            CancellationToken cancellationToken) =>
+        {
+            var id = string.IsNullOrWhiteSpace(campaign) ? CreatorAcquisitionCampaigns.Cook001 : campaign.Trim();
+            var snap = await acq.EvaluateDeliverabilityAsync(id, cancellationToken);
+            return Results.Ok(snap);
+        });
+
+        admin.MapPost("/deliverability/resume", async (
+            HttpContext http,
+            [FromBody] AcqDeliverabilityResumeRequest? request,
+            ICreatorAcquisitionService acq,
+            CancellationToken cancellationToken) =>
+        {
+            var adminUser = (AdminSessionRecord)http.Items["authenticatedAdmin"]!;
+            var id = string.IsNullOrWhiteSpace(request?.Campaign)
+                ? CreatorAcquisitionCampaigns.Cook001
+                : request!.Campaign!.Trim();
+            var (snap, resumed, error) = await acq.TryResumeDeliverabilityAsync(id, adminUser.Email, cancellationToken);
+            if (!resumed)
+                return Results.BadRequest(new { error = error ?? "Resume denied.", deliverability = snap });
+            return Results.Ok(new { resumed = true, deliverability = snap });
+        });
+
         admin.MapPost("/campaign-flags", async (
+            HttpContext http,
             [FromBody] AcqCampaignFlagsRequest request,
             ICreatorAcquisitionService acq,
             CancellationToken cancellationToken) =>
@@ -1286,6 +1331,26 @@ public static class CreatorAcquisitionEndpoints
             var existing = await acq.Store.GetCampaignFlagsAsync(campaign, cancellationToken);
             var sending = request.SendingEnabled ?? existing.SendingEnabled;
             var pause = request.ComplaintPause ?? existing.ComplaintPause;
+            // Clearing ComplaintPause must go through fail-closed health revalidation.
+            if (existing.ComplaintPause && pause == false)
+            {
+                var adminUser = (AdminSessionRecord)http.Items["authenticatedAdmin"]!;
+                var (snap, resumed, error) = await acq.TryResumeDeliverabilityAsync(campaign, adminUser.Email, cancellationToken);
+                if (!resumed)
+                    return Results.BadRequest(new { error = error ?? "Cannot clear safety pause.", deliverability = snap });
+                if (request.SendingEnabled is not null && request.SendingEnabled != existing.SendingEnabled)
+                    await acq.Store.SaveCampaignFlagsAsync(campaign, sending, false, cancellationToken);
+                var stateAfter = await acq.LoadStateAsync(campaign, cancellationToken);
+                return Results.Ok(new
+                {
+                    campaign,
+                    campaignFlagSendingEnabled = stateAfter.MarketingSendingEnabled,
+                    complaintPause = false,
+                    marketingSendingEnabled = stateAfter.MarketingSendingEnabled,
+                    deliverability = snap,
+                    resumed = true
+                });
+            }
             await acq.Store.SaveCampaignFlagsAsync(campaign, sending, pause, cancellationToken);
             var state = await acq.LoadStateAsync(campaign, cancellationToken);
             return Results.Ok(new
@@ -1963,6 +2028,7 @@ public sealed record AcqSesEventRequest(string ProspectId, string EventType);
 public sealed record AcqInboundRequest(string FromEmail, string? Subject, string? Preview, string? MessageId, string? InReplyTo);
 public sealed record AcqTestSendRequest(string? To);
 public sealed record AcqCampaignFlagsRequest(string? Campaign, bool? SendingEnabled, bool? ComplaintPause);
+public sealed record AcqDeliverabilityResumeRequest(string? Campaign = null);
 public sealed record AcqAdminActionRequest(string? Reason);
 public sealed record AcqDraftEditRequest(string? Subject, string? Body);
 public sealed record AcqManualContactRequest(string Email, string SourceUrl, bool Attested, string? ContactName = null, string? Notes = null);
@@ -1972,6 +2038,11 @@ public interface ICreatorAcquisitionService
 {
     ICreatorAcquisitionStore Store { get; }
     Task<AcqCampaignState> LoadStateAsync(string campaign, CancellationToken cancellationToken);
+    Task<AcqDeliverabilitySnapshot> EvaluateDeliverabilityAsync(string campaign, CancellationToken cancellationToken);
+    Task<(AcqDeliverabilitySnapshot Snapshot, bool Resumed, string? Error)> TryResumeDeliverabilityAsync(
+        string campaign,
+        string adminEmail,
+        CancellationToken cancellationToken);
     Task<AcqProspectRecord> InspectAndUpsertAsync(AcqUpsertProspectRequest request, CancellationToken cancellationToken);
     Task<AcqDraftPrepareResult> PrepareDraftAsync(string prospectId, CancellationToken cancellationToken);
     Task<AcqDraftPrepareBatchResult> PrepareDraftBatchAsync(AcqDraftPrepareBatchRequest request, CancellationToken cancellationToken);

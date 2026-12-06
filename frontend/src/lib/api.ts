@@ -21,6 +21,7 @@ import type {
   AcqCreatorDiscoveryJob,
   AcqSendPreview,
   AcqEmailDiscoveryJob,
+  AcqDeliverabilitySnapshot,
   AcqSummary,
   CheckoutSession,
   DashboardOverview,
@@ -862,6 +863,9 @@ export const adminApi = {
     campaignFlagSendingEnabled: boolean;
     complaintPause: boolean;
     marketingSendingEnabled: boolean;
+    deliverability?: AcqDeliverabilitySnapshot;
+    resumed?: boolean;
+    error?: string;
   }> {
     return fetchJson('/api/admin/crm/acquisition/campaign-flags', {
       method: 'POST',
@@ -870,6 +874,20 @@ export const adminApi = {
         sendingEnabled: body.sendingEnabled,
         complaintPause: body.complaintPause
       })
+    });
+  },
+  async acqDeliverability(campaign = 'COOK-001'): Promise<AcqDeliverabilitySnapshot> {
+    const q = new URLSearchParams({ campaign });
+    return fetchJson(`/api/admin/crm/acquisition/deliverability?${q.toString()}`);
+  },
+  async acqDeliverabilityResume(campaign = 'COOK-001'): Promise<{
+    resumed: boolean;
+    deliverability: AcqDeliverabilitySnapshot;
+    error?: string;
+  }> {
+    return fetchJson('/api/admin/crm/acquisition/deliverability/resume', {
+      method: 'POST',
+      body: JSON.stringify({ campaign })
     });
   }
 };

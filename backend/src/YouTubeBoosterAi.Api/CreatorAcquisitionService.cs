@@ -44,6 +44,171 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         _channelSearch = channelSearch;
     }
 
+    internal async Task PersistDeliverabilitySnapshotAsync(
+        string campaign,
+        AcqDeliveryHealth health,
+        AcqCampaignState state,
+        CancellationToken cancellationToken)
+    {
+        var pauseStarted = await _store.GetPauseStartedAtAsync(campaign, cancellationToken);
+        var snap = BuildDeliverabilitySnapshot(campaign, health, state, pauseStarted, readyCount: null, needsApproval: null);
+        await _store.SaveDeliverabilitySnapshotAsync(campaign, snap, cancellationToken);
+    }
+
+    internal static AcqDeliverabilitySnapshot BuildDeliverabilitySnapshot(
+        string campaign,
+        AcqDeliveryHealth health,
+        AcqCampaignState state,
+        DateTimeOffset? pauseStartedAt,
+        int? readyCount,
+        int? needsApproval)
+    {
+        var safetyPaused = state.ComplaintPause || OutreachPolicy.IsDeliverabilitySafetyReason(state.RampBlockReason);
+        var ownerPaused = !state.MarketingSendingEnabled && !safetyPaused;
+        string status;
+        bool resumeEligible;
+        string? resumeBlocker;
+        if (safetyPaused && health.Unhealthy)
+        {
+            status = AcqAcquisitionStatuses.SafetyPaused;
+            resumeEligible = false;
+            resumeBlocker =
+                $"Unique-recipient {health.Reason} still above threshold " +
+                $"(unsub {health.Unsubscribes}/{health.Sent}; bounce {health.Bounced}/{health.Sent}; complaint {health.Complaints}/{health.Sent}). " +
+                "Suppression records are preserved; owner resume is blocked until rates are healthy.";
+        }
+        else if (safetyPaused && !health.Unhealthy)
+        {
+            status = AcqAcquisitionStatuses.EligibleForOwnerAuthorizedResume;
+            resumeEligible = true;
+            resumeBlocker = null;
+        }
+        else if (ownerPaused)
+        {
+            status = AcqAcquisitionStatuses.OwnerPaused;
+            resumeEligible = false;
+            resumeBlocker = "Marketing sending disabled (owner pause).";
+        }
+        else if ((needsApproval ?? 0) > 0 && (readyCount ?? 0) <= 0)
+        {
+            status = AcqAcquisitionStatuses.AwaitingApproval;
+            resumeEligible = false;
+            resumeBlocker = null;
+        }
+        else if ((readyCount ?? 0) <= 0)
+        {
+            status = AcqAcquisitionStatuses.HealthyButNoInventory;
+            resumeEligible = false;
+            resumeBlocker = null;
+        }
+        else
+        {
+            status = AcqAcquisitionStatuses.Active;
+            resumeEligible = false;
+            resumeBlocker = null;
+        }
+
+        return new AcqDeliverabilitySnapshot(
+            Campaign: campaign,
+            EvaluatedAt: DateTimeOffset.UtcNow,
+            UniqueContacted: health.Sent,
+            UniqueBounced: health.Bounced,
+            UniqueComplaints: health.Complaints,
+            UniqueUnsubscribed: health.Unsubscribes,
+            BounceRate: health.BounceRate,
+            ComplaintRate: health.ComplaintRate,
+            UnsubscribeRate: health.UnsubscribeRate,
+            EnoughSample: health.EnoughSample,
+            Unhealthy: health.Unhealthy,
+            Reason: health.Reason,
+            ComplaintPause: state.ComplaintPause,
+            RampBlockReason: state.RampBlockReason,
+            PauseStartedAt: pauseStartedAt,
+            AcquisitionStatus: status,
+            ResumeEligible: resumeEligible,
+            ResumeBlocker: resumeBlocker);
+    }
+
+    public async Task<AcqDeliverabilitySnapshot> EvaluateDeliverabilityAsync(
+        string campaign,
+        CancellationToken cancellationToken)
+    {
+        var state = await LoadStateAsync(campaign, cancellationToken);
+        var all = await _store.ListProspectsAsync(cancellationToken);
+        var health = OutreachPolicy.HealthFromProspects(all);
+        var cfg = await ResolveCampaignConfigAsync(campaign, cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var ready = all.Count(p =>
+            string.Equals(p.Campaign, campaign, StringComparison.OrdinalIgnoreCase)
+            && MatchesCampaignAudience(p, cfg)
+            && SendLaneFor(p, now, state, all) == "ready_to_send");
+        var needs = all.Count(p =>
+            string.Equals(p.Campaign, campaign, StringComparison.OrdinalIgnoreCase)
+            && MatchesCampaignAudience(p, cfg)
+            && SendLaneFor(p, now, state, all) == "needs_approval");
+        var pauseStarted = await _store.GetPauseStartedAtAsync(campaign, cancellationToken);
+        var snap = BuildDeliverabilitySnapshot(campaign, health, state, pauseStarted, ready, needs);
+        await _store.SaveDeliverabilitySnapshotAsync(campaign, snap, cancellationToken);
+        return snap;
+    }
+
+    public async Task<(AcqDeliverabilitySnapshot Snapshot, bool Resumed, string? Error)> TryResumeDeliverabilityAsync(
+        string campaign,
+        string adminEmail,
+        CancellationToken cancellationToken)
+    {
+        var snap = await EvaluateDeliverabilityAsync(campaign, cancellationToken);
+        if (!snap.ResumeEligible)
+        {
+            await _store.SaveAdminActionAsync(
+                campaign,
+                "deliverability_resume_denied",
+                adminEmail,
+                System.Text.Json.JsonSerializer.Serialize(snap, AcqJson.Options),
+                cancellationToken);
+            return (snap, false, snap.ResumeBlocker ?? "Resume not eligible.");
+        }
+
+        var state = await LoadStateAsync(campaign, cancellationToken);
+        await _store.SaveCampaignFlagsAsync(campaign, state.MarketingSendingEnabled, false, cancellationToken);
+        var ramp = await _store.GetRampAsync(campaign, cancellationToken);
+        if (OutreachPolicy.IsDeliverabilitySafetyReason(ramp.BlockReason))
+        {
+            await _store.SaveRampAsync(
+                campaign,
+                ramp with { BlockReason = null },
+                cancellationToken);
+        }
+
+        await _store.SaveAdminActionAsync(
+            campaign,
+            "deliverability_resume_authorized",
+            adminEmail,
+            System.Text.Json.JsonSerializer.Serialize(snap, AcqJson.Options),
+            cancellationToken);
+
+        // Re-evaluate after clear — fail closed if rates flipped unhealthy during the window.
+        var after = await EvaluateDeliverabilityAsync(campaign, cancellationToken);
+        if (after.Unhealthy)
+        {
+            await _store.SaveCampaignFlagsAsync(campaign, state.MarketingSendingEnabled, true, cancellationToken);
+            await _store.SaveRampAsync(
+                campaign,
+                new AcqRampPersist(state.RampStage, 0, CreatorAcquisitionScoring.EasternDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd"), after.Reason),
+                cancellationToken);
+            after = await EvaluateDeliverabilityAsync(campaign, cancellationToken);
+            await _store.SaveAdminActionAsync(
+                campaign,
+                "deliverability_resume_reverted",
+                adminEmail,
+                System.Text.Json.JsonSerializer.Serialize(after, AcqJson.Options),
+                cancellationToken);
+            return (after, false, after.ResumeBlocker ?? "Health became unhealthy during resume; pause restored.");
+        }
+
+        return (after, true, null);
+    }
+
     public async Task<AcqCampaignState> LoadStateAsync(string campaign, CancellationToken cancellationToken)
     {
         var flags = await _store.GetCampaignFlagsAsync(campaign, cancellationToken);
@@ -1152,25 +1317,24 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         // volume when ramp is enabled — automatic COOK-001 with saved DailyLimit 100 must not be
         // silently reduced to RampStage/2 while the UI shows Remaining = DailyLimit - sentToday.
         var dailyCapacityRemaining = remaining;
+        var deliverabilityPaused = false;
         if (health.Unhealthy)
         {
             await _store.SaveRampAsync(campaign, new AcqRampPersist(state.RampStage, 0, runYmd, health.Reason), cancellationToken);
             // Hard stop for all rate thresholds (bounce 3%, complaint 0.1%, unsubscribe 2%).
             // Uses existing ComplaintPause + ramp blockReason; owner must clear — no auto-resume.
+            // Dispatch capacity is held at 0, but safe upstream prep (discover / contact / draft)
+            // continues so the pipeline does not starve while paused.
             if (OutreachPolicy.IsDeliverabilitySafetyReason(health.Reason))
             {
                 await _store.SaveCampaignFlagsAsync(campaign, state.MarketingSendingEnabled, true, cancellationToken);
-                // Keep configured DailyLimit in the result (do not report 0 — that confuses
-                // "effective capacity held at 0" with "campaign limit misconfigured to 0").
-                // StopReason must be DELIVERABILITY_PAUSE, not a silent null→NO_MORE_WORK.
-                return new AcqWeekdaySendResult(
-                    state.MarketingSendingEnabled, 0, 0, 0,
-                    [$"health_stop:{health.Reason}"],
-                    state.DailyLimit, cohortRunId, health.Reason,
-                    0, 0, null, false, 0, 0, 0, 0,
-                    null, campaign, false, "DELIVERABILITY_PAUSE");
+                deliverabilityPaused = true;
+                remaining = 0;
+                dailyCapacityRemaining = 0;
+                reasons.Add($"health_stop:{health.Reason}");
+                state = await LoadStateAsync(campaign, cancellationToken);
             }
-            if (state.RampEnabled)
+            else if (state.RampEnabled)
             {
                 remaining = Math.Min(remaining, Math.Max(1, state.RampStage / 2));
                 reasons.Add($"health_reduce:{health.Reason}");
@@ -1180,18 +1344,27 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
                 reasons.Add($"health_advisory:{health.Reason}");
             }
         }
+        await PersistDeliverabilitySnapshotAsync(campaign, health, state, cancellationToken);
 
         var cfg = await ResolveCampaignConfigAsync(campaign, cancellationToken);
         var dryRun = dryRunOverride ?? cfg.DryRun;
         if (!string.Equals(cfg.SendingMode, "automatic", StringComparison.OrdinalIgnoreCase) || !cfg.AutoSend)
         {
-            var replenished = await ReplenishCampaignInventoryAsync(cfg, remaining, cancellationToken);
+            var prepBudget = deliverabilityPaused ? ReadyInventoryTarget : remaining;
+            var replenished = prepBudget > 0
+                ? await ReplenishCampaignInventoryAsync(cfg, prepBudget, cancellationToken)
+                : new AcqReplenishStats(0, 0, 0);
+            var manualReasons = new List<string> { "manual_approval_mode" };
+            if (deliverabilityPaused) manualReasons.Add($"health_stop:{health.Reason}");
             return new AcqWeekdaySendResult(
                 state.MarketingSendingEnabled, 0, 0, 0,
-                ["manual_approval_mode"],
-                state.DailyLimit, cohortRunId, state.RampBlockReason, 0, 0, null,
+                manualReasons,
+                state.DailyLimit, cohortRunId,
+                deliverabilityPaused ? health.Reason : state.RampBlockReason,
+                0, 0, null,
                 dryRun, 0, replenished.Discovered, replenished.EmailsFound, replenished.DraftsPrepared,
-                cfg.SendingMode, campaign, false);
+                cfg.SendingMode, campaign, false,
+                deliverabilityPaused ? "DELIVERABILITY_PAUSE" : null);
         }
 
         remaining = await CapRemainingByProviderAsync(remaining, cancellationToken);
@@ -1203,12 +1376,34 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
 
         // Capacity-first: replenish toward ReadyInventoryTarget while daily capacity remains.
         // Dry-run still replenishes (no SES); only the send loop is simulated.
-        if (dailyCapacityRemaining > 0)
+        // Safety pause holds SES at 0 but still tops up prep inventory.
+        var prepSlots = deliverabilityPaused
+            ? ReadyInventoryTarget
+            : dailyCapacityRemaining;
+        if (prepSlots > 0)
         {
             var readyBefore = CountReadyToSend(all.ToList(), cfg, state, DateTimeOffset.UtcNow);
             if (readyBefore < ReadyInventoryTarget)
-                replenish = await ReplenishCampaignInventoryAsync(cfg, dailyCapacityRemaining, cancellationToken, deadline);
+                replenish = await ReplenishCampaignInventoryAsync(
+                    cfg,
+                    Math.Max(prepSlots, ReadyInventoryTarget - readyBefore),
+                    cancellationToken,
+                    deadline);
             all = await _store.ListProspectsAsync(cancellationToken);
+        }
+
+        if (deliverabilityPaused)
+        {
+            // Keep configured DailyLimit in the result (do not report 0 — that confuses
+            // "effective capacity held at 0" with "campaign limit misconfigured to 0").
+            return new AcqWeekdaySendResult(
+                state.MarketingSendingEnabled, 0, 0, 0,
+                reasons,
+                state.DailyLimit, cohortRunId, health.Reason,
+                0, 0, null, dryRun, 0,
+                replenish.Discovered, replenish.EmailsFound, replenish.DraftsPrepared,
+                cfg.SendingMode, campaign, false, "DELIVERABILITY_PAUSE",
+                replenish.ContactDiscoveryAttempted, replenish.InvalidEmails, replenish.NoPublicEmail);
         }
 
         var nowSend = DateTimeOffset.UtcNow;

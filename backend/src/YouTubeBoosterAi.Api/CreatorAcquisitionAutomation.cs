@@ -1039,6 +1039,8 @@ public sealed partial class CreatorAcquisitionService
     /// <summary>
     /// Authoritative lane for Admin + report counters. Automatic campaigns never put
     /// ordinary qualified drafts in needs_approval — that lane is manual/review only.
+    /// Deliverability safety pause blocks SES dispatch but must not zero inventory lanes —
+    /// prep-ready drafts remain visible while capacity is held at 0.
     /// </summary>
     public static string SendLaneFor(
         AcqProspectRecord p,
@@ -1046,7 +1048,18 @@ public sealed partial class CreatorAcquisitionService
         AcqCampaignState state,
         IReadOnlyList<AcqProspectRecord>? all = null)
     {
-        var why = WhyNotSentCode(p, now, state, all);
+        var inventoryState = state;
+        if (state.ComplaintPause || OutreachPolicy.IsDeliverabilitySafetyReason(state.RampBlockReason))
+        {
+            inventoryState = state with
+            {
+                ComplaintPause = false,
+                RampBlockReason = OutreachPolicy.IsDeliverabilitySafetyReason(state.RampBlockReason)
+                    ? null
+                    : state.RampBlockReason
+            };
+        }
+        var why = WhyNotSentCode(p, now, inventoryState, all);
         var followUpDue = CreatorAcquisitionScoring.IsFollowUpDue(p, now);
         if (p.LastContactedAt is not null && !followUpDue) return "sent";
         if (why is "ALREADY_CONTACTED" or "DUPLICATE_EMAIL" or "DUPLICATE_CHANNEL") return "sent";

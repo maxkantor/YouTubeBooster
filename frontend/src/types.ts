@@ -756,10 +756,36 @@ export type AcqSkipReasonPrimary = {
   count: number;
 } | null;
 
+export type AcqDeliverabilitySnapshot = {
+  campaign: string;
+  evaluatedAt: string;
+  uniqueContacted: number;
+  uniqueBounced: number;
+  uniqueComplaints: number;
+  uniqueUnsubscribed: number;
+  bounceRate: number | null;
+  complaintRate: number | null;
+  unsubscribeRate: number | null;
+  enoughSample: boolean;
+  unhealthy: boolean;
+  reason: string;
+  complaintPause: boolean;
+  rampBlockReason?: string | null;
+  pauseStartedAt?: string | null;
+  acquisitionStatus: string;
+  resumeEligible: boolean;
+  resumeBlocker?: string | null;
+  bounceStop?: number;
+  complaintStop?: number;
+  unsubscribeStop?: number;
+  minSendsForRate?: number;
+};
+
 export type AcqSummary = {
   verifiedCustomers: number;
   marketingSendingEnabled: boolean;
   complaintPause: boolean;
+  deliverability?: AcqDeliverabilitySnapshot;
   fromEmailConfigured: boolean;
   postalAddressConfigured: boolean;
   campaign?: string;
@@ -868,6 +894,9 @@ export type AcqSummary = {
   };
   acquisitionStatus?: {
     campaign?: string;
+    statusCode?: string;
+    resumeEligible?: boolean;
+    resumeBlocker?: string | null;
     dailyLimit?: number;
     sentToday?: number;
     remaining?: number;
