@@ -5,7 +5,7 @@ Agents must append every experiment here. Do not delete history.
 ## Active
 
 - **EXP-001** — post-checkout guest activation — eval **2026-08-17 Inconclusive**; **2026-08-19** growth report now reads `ybai-purchases` + `ybai-users` entitlements (no PII). Still **0** verified product-attributed payments. Next eval on first verified checkout/payment or **2026-08-24**. Funnel stage: post-purchase activation
-- **EXP-002** — SEO/growth pages: above-the-fold channel form → `/demo` (**Keep** lock review 2026-08-31; low SEO landing traffic; treatment unchanged) — funnel stage: acquisition / SEO (**main** treatment)
+- **EXP-002** — SEO/growth pages: above-the-fold channel form → `/demo` (**Keep** eval **2026-12-07**; 7d 39 sessions / 2 audit_started / 0 checkout_started through 2026-12-06 ET; treatment unchanged) — funnel stage: acquisition / SEO (**main** treatment). Next eval: first verified customer or **2026-12-14**.
 - **EXP-003** — `/youtube-channel-analyzer` — **reclassified nested** under EXP-002 (same Acquisition/SEO locked stage; page remains live; not independently collecting) — eval **2026-08-19** page-level only
 - **EXP-004** — mini-audit share + sample paid report — **Keep** lock review 2026-08-31 (0 COOK-001 clicks; still collecting). COOK-001 ramp **10→20→30**/day; hold at 10 until 3 healthy days and ≥30 sends.
 
@@ -41,6 +41,21 @@ Do **not** start another Acquisition/SEO landing or form CRO while EXP-002 or EX
 Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded separately from the date).
 
 ## Log
+
+### 2026-12-07 — EXP-002 due eval + COOK-001 deliverability pause (distribution not executed)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. **EXP-002 Keep** (due eval completed). **EXP-004 Inconclusive** (pause blocks ramp). **EXP-001 Inconclusive** (0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through **2026-12-06** ET: **0** checkout_started events, **0** verified product-attributed customers). |
+| Distribution | **Not executed.** COOK-001 **DELIVERABILITY SAFETY PAUSE** (`health_stop:unsubscribe_rate`; unsub **5/51** unique ≈ **9.8%**). SES accepted this run: **0**. Discovery: **2** contact probes; **2** drafts prepared; **7** qualified unsent (campaign disabled). |
+| Owner action (not CRM needsApproval) | Review pause before re-enabling COOK-001 sends. Named batch still **AWAITING_APPROVAL**: `APR-20261127-cook001-two` → `docs/growth/outreach/2026-11-27-cook001-named-send-approval.md` (@bowlofdelicious, @thecafesucrefarine). **CRM needsApproval: 0**. |
+| GA4 7d (events) | session_start **39** · audit_started **2** · audit_completed **2** · pricing_viewed **10** · checkout_started **0** (data-through **2026-12-06** ET). |
+| GA4 30d (events) | session_start **664** · audit_started **17** · audit_completed **13** · pricing_viewed **43** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0**. |
+| New customers this run | **0**. |
+| Evaluation date | EXP-002 next: first verified customer or **2026-12-14**. EXP-004: first outreach click or after deliverability unpause + healthy send window. |
 
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
