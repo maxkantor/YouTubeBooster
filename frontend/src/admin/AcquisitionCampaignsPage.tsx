@@ -248,27 +248,38 @@ export function AcquisitionCampaignsPage() {
             <header className="ops-section-head">
               <h3>Deliverability safety</h3>
               <p className="ops-muted" style={{ margin: 0 }}>
-                Unique contacted recipients (normalized email). Thresholds: bounce &lt;3%, complaint &lt;0.1%,
-                unsubscribe &lt;2%. Min sample {summary.deliverability.minSendsForRate ?? 30}. Pause does not clear
-                suppressions and does not auto-resume.
+                Enforcement uses a rolling {summary.deliverability.enforcementWindowDays ?? 30}-day unique-email window
+                (normalized). Lifetime counts are historical only. Thresholds: bounce &lt;3%, complaint &lt;0.1%,
+                unsubscribe &lt;2%. Min sample {summary.deliverability.minSendsForRate ?? 30}. Suppressions never expire
+                with the window. Pause does not auto-resume; earliest recovery date is not authorization.
               </p>
             </header>
             <div className="acq-health-grid">
               <div>
-                <span>Unique contacted</span>
+                <span>Status</span>
+                <strong>{summary.deliverability.acquisitionStatus}</strong>
+              </div>
+              <div>
+                <span>Measurement</span>
+                <strong>{summary.deliverability.measurementWindow || 'rolling_30d'}</strong>
+              </div>
+              <div>
+                <span>Rolling contacted</span>
                 <strong>{summary.deliverability.uniqueContacted}</strong>
               </div>
               <div>
-                <span>Unsub</span>
+                <span>Rolling unsub</span>
                 <strong>
                   {summary.deliverability.uniqueUnsubscribed}/{summary.deliverability.uniqueContacted}
                   {summary.deliverability.unsubscribeRate != null
                     ? ` (${(summary.deliverability.unsubscribeRate * 100).toFixed(2)}%)`
-                    : ''}
+                    : summary.deliverability.enoughSample
+                      ? ''
+                      : ' (INSUFFICIENT_SAMPLE)'}
                 </strong>
               </div>
               <div>
-                <span>Bounce</span>
+                <span>Rolling bounce</span>
                 <strong>
                   {summary.deliverability.uniqueBounced}/{summary.deliverability.uniqueContacted}
                   {summary.deliverability.bounceRate != null
@@ -277,7 +288,7 @@ export function AcquisitionCampaignsPage() {
                 </strong>
               </div>
               <div>
-                <span>Complaint</span>
+                <span>Rolling complaint</span>
                 <strong>
                   {summary.deliverability.uniqueComplaints}/{summary.deliverability.uniqueContacted}
                   {summary.deliverability.complaintRate != null
@@ -286,14 +297,45 @@ export function AcquisitionCampaignsPage() {
                 </strong>
               </div>
               <div>
-                <span>Health reason</span>
+                <span>Lifetime contacted</span>
+                <strong>{summary.deliverability.lifetimeUniqueContacted ?? '—'}</strong>
+              </div>
+              <div>
+                <span>Lifetime unsub</span>
+                <strong>
+                  {summary.deliverability.lifetimeUniqueUnsubscribed ?? '—'}/
+                  {summary.deliverability.lifetimeUniqueContacted ?? '—'}
+                  {summary.deliverability.lifetimeUnsubscribeRate != null
+                    ? ` (${(summary.deliverability.lifetimeUnsubscribeRate * 100).toFixed(2)}%)`
+                    : ''}
+                </strong>
+              </div>
+              <div>
+                <span>Lifetime bounce / complaint</span>
+                <strong>
+                  {summary.deliverability.lifetimeUniqueBounced ?? 0} /{' '}
+                  {summary.deliverability.lifetimeUniqueComplaints ?? 0}
+                </strong>
+              </div>
+              <div>
+                <span>Safety reason</span>
                 <strong>{summary.deliverability.reason}</strong>
               </div>
               <div>
-                <span>Last health eval</span>
+                <span>Ready inventory</span>
+                <strong>{summary.deliverability.readyInventory ?? summary.pipeline?.readyToSend ?? 0}</strong>
+              </div>
+              <div>
+                <span>Effective dispatch capacity</span>
+                <strong className={summary.deliverability.effectiveDispatchCapacity === 0 ? 'acq-bad' : undefined}>
+                  {summary.deliverability.effectiveDispatchCapacity ?? 0}
+                </strong>
+              </div>
+              <div>
+                <span>Earliest potential recovery</span>
                 <strong>
-                  {summary.deliverability.evaluatedAt
-                    ? new Date(summary.deliverability.evaluatedAt).toLocaleString()
+                  {summary.deliverability.earliestPotentialRecoveryAt
+                    ? new Date(summary.deliverability.earliestPotentialRecoveryAt).toLocaleString()
                     : '—'}
                 </strong>
               </div>
@@ -306,12 +348,23 @@ export function AcquisitionCampaignsPage() {
                 </strong>
               </div>
               <div>
-                <span>Resume eligible</span>
+                <span>Full resume eligible</span>
                 <strong className={summary.deliverability.resumeEligible ? 'acq-ok' : 'acq-bad'}>
                   {summary.deliverability.resumeEligible ? 'Yes' : 'No'}
                 </strong>
               </div>
+              <div>
+                <span>Controlled recovery eligible</span>
+                <strong>
+                  {summary.deliverability.controlledRecoveryEligible ? 'Yes (owner auth required)' : 'No'}
+                </strong>
+              </div>
             </div>
+            {summary.deliverability.nextOwnerAction && (
+              <p className="ops-muted" style={{ marginTop: 12 }}>
+                Next owner action: {summary.deliverability.nextOwnerAction}
+              </p>
+            )}
             {summary.deliverability.resumeBlocker && (
               <p className="ops-muted" style={{ marginTop: 12 }}>
                 Blocker: {summary.deliverability.resumeBlocker}
@@ -324,7 +377,7 @@ export function AcquisitionCampaignsPage() {
                 disabled={busy || !summary.deliverability.resumeEligible}
                 title={
                   summary.deliverability.resumeEligible
-                    ? 'Recalculate health and clear safety pause if rates are healthy'
+                    ? 'Recalculate rolling health and clear safety pause if rates are healthy'
                     : summary.deliverability.resumeBlocker || 'Not eligible'
                 }
                 onClick={() => {

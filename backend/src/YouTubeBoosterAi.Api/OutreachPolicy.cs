@@ -11,6 +11,8 @@ public static class OutreachPolicy
     public const int DefaultMaxFollowUps = 2;
     public const int DefaultCooldownDays = 14;
     public const int MinSendsForRate = 30;
+    /// <summary>Enforcement measurement window for bounce/complaint/unsubscribe rates (days).</summary>
+    public const int EnforcementWindowDays = 30;
     public const int SendingDaysBeforeRamp = 3;
     public const int EvalMinSends = 100;
     public const int EvalMinDays = 14;
@@ -81,34 +83,150 @@ public static class OutreachPolicy
 
     /// <summary>
     /// Deliverability rates over distinct contacted recipient identities (normalized email).
-    /// Duplicate prospect rows for the same email count once in numerator and denominator.
-    /// Prospects without an email fall back to ProspectId so they stay distinct.
-    /// Worst suppression on an identity wins: complained &gt; bounced &gt; unsubscribed.
+    /// Default enforcement uses a rolling <see cref="EnforcementWindowDays"/>-day window.
+    /// Pass <paramref name="windowDays"/> = null for lifetime historical rates (display only).
+    /// Duplicate prospect rows for the same email count once. Worst suppression wins.
+    /// Cohort attribution:
+    /// - Contacted: LastContactedAt in window (or any time when lifetime).
+    /// - Adverse: authoritative event time in window (DeliverabilityEventAt, else UpdatedAt when
+    ///   suppressed, else LastContactedAt as lower bound). Missing event time ⇒ keep in window
+    ///   (fail closed; never silently drop adverse events).
+    /// Delayed adverse events still count in the numerator even if the contact aged out of the
+    /// contact denominator. Suppressions are never cleared by window expiration.
     /// </summary>
-    public static AcqDeliveryHealth HealthFromProspects(IEnumerable<AcqProspectRecord> prospects)
+    public static AcqDeliveryHealth HealthFromProspects(
+        IEnumerable<AcqProspectRecord> prospects,
+        DateTimeOffset? nowUtc = null,
+        int? windowDays = EnforcementWindowDays)
     {
-        var contacted = prospects.Where(p => p.LastContactedAt is not null).ToList();
-        var byIdentity = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var p in contacted)
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        DateTimeOffset? cutoff = windowDays is int days && days > 0
+            ? now.AddDays(-days)
+            : null;
+
+        var identities = AggregateIdentities(prospects);
+        var contactedKeys = new HashSet<string>(StringComparer.Ordinal);
+        var bouncedKeys = new HashSet<string>(StringComparer.Ordinal);
+        var complaintKeys = new HashSet<string>(StringComparer.Ordinal);
+        var unsubKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (key, row) in identities)
         {
+            var contactedInWindow = cutoff is null
+                || (row.ContactedAt is DateTimeOffset c && c >= cutoff);
+            if (contactedInWindow && row.ContactedAt is not null)
+                contactedKeys.Add(key);
+
+            if (!IsAdverseSuppression(row.Status)) continue;
+            var eventAt = row.AdverseEventAt;
+            var adverseInWindow = cutoff is null
+                || eventAt is null // incomplete attribution → keep in window
+                || eventAt >= cutoff;
+            if (!adverseInWindow) continue;
+
+            switch (row.Status)
+            {
+                case "bounced": bouncedKeys.Add(key); break;
+                case "complained": complaintKeys.Add(key); break;
+                case "unsubscribed": unsubKeys.Add(key); break;
+            }
+        }
+
+        return HealthFromCounts(contactedKeys.Count, bouncedKeys.Count, complaintKeys.Count, unsubKeys.Count);
+    }
+
+    /// <summary>Lifetime unique-recipient rates for Admin historical visibility. Not used for pause enforcement.</summary>
+    public static AcqDeliveryHealth HealthFromProspectsLifetime(IEnumerable<AcqProspectRecord> prospects) =>
+        HealthFromProspects(prospects, nowUtc: null, windowDays: null);
+
+    /// <summary>
+    /// Earliest UTC instant when rolling-window health is no longer unhealthy (rates clear or
+    /// sample falls below <see cref="MinSendsForRate"/>). Not authorization to resume.
+    /// </summary>
+    public static DateTimeOffset? EarliestPotentialRecoveryUtc(
+        IEnumerable<AcqProspectRecord> prospects,
+        DateTimeOffset? nowUtc = null,
+        int windowDays = EnforcementWindowDays)
+    {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var current = HealthFromProspects(prospects, now, windowDays);
+        if (!current.Unhealthy) return now;
+
+        var identities = AggregateIdentities(prospects);
+        var candidateInstants = new SortedSet<DateTimeOffset>();
+        foreach (var row in identities.Values)
+        {
+            if (!IsAdverseSuppression(row.Status)) continue;
+            var eventAt = row.AdverseEventAt ?? row.ContactedAt;
+            if (eventAt is null) continue; // cannot age out without a timestamp
+            // Inclusive window keeps the event at eventAt+windowDays; first clear instant is just after.
+            candidateInstants.Add(eventAt.Value.AddDays(windowDays).AddSeconds(1));
+        }
+
+        foreach (var instant in candidateInstants)
+        {
+            if (instant <= now) continue;
+            var at = HealthFromProspects(prospects, instant, windowDays);
+            if (!at.Unhealthy) return instant;
+        }
+
+        return null; // adverse events without timestamps can hold the pause indefinitely
+    }
+
+    internal static bool IsAdverseSuppression(string? status) =>
+        status is "bounced" or "complained" or "unsubscribed";
+
+    /// <summary>
+    /// Authoritative adverse-event timestamp. Does not invent clocks: prefers
+    /// DeliverabilityEventAt, then UpdatedAt, then LastContactedAt (lower bound).
+    /// Null means attribution is incomplete — callers must not drop the event.
+    /// </summary>
+    public static DateTimeOffset? ResolveAdverseEventAt(AcqProspectRecord p)
+    {
+        if (!IsAdverseSuppression((p.SuppressionStatus ?? "none").Trim().ToLowerInvariant()))
+            return null;
+        if (p.DeliverabilityEventAt is DateTimeOffset explicitAt) return explicitAt;
+        if (p.UpdatedAt != default) return p.UpdatedAt;
+        return p.LastContactedAt;
+    }
+
+    internal static Dictionary<string, AcqIdentityDelivery> AggregateIdentities(
+        IEnumerable<AcqProspectRecord> prospects)
+    {
+        var byIdentity = new Dictionary<string, AcqIdentityDelivery>(StringComparer.Ordinal);
+        foreach (var p in prospects)
+        {
+            if (p.LastContactedAt is null && !IsAdverseSuppression((p.SuppressionStatus ?? "").Trim().ToLowerInvariant()))
+                continue;
             var email = AcqSendGuard.NormalizeEmail(p.PublicBusinessEmail);
             var key = email.Length > 0 ? email : ("id:" + (p.ProspectId ?? "").Trim());
             if (key.Length == 0 || key == "id:") continue;
             var status = (p.SuppressionStatus ?? "none").Trim().ToLowerInvariant();
+            var contactedAt = p.LastContactedAt;
+            var adverseAt = ResolveAdverseEventAt(p);
+
             if (!byIdentity.TryGetValue(key, out var existing))
             {
-                byIdentity[key] = status;
+                byIdentity[key] = new AcqIdentityDelivery(key, status, contactedAt, adverseAt);
                 continue;
             }
-            byIdentity[key] = WorseSuppression(existing, status);
+
+            var nextStatus = WorseSuppression(existing.Status, status);
+            var nextContact = MaxDate(existing.ContactedAt, contactedAt);
+            DateTimeOffset? nextAdverse = existing.AdverseEventAt;
+            if (IsAdverseSuppression(status))
+                nextAdverse = MinDate(existing.AdverseEventAt, adverseAt) ?? adverseAt ?? existing.AdverseEventAt;
+            byIdentity[key] = new AcqIdentityDelivery(key, nextStatus, nextContact, nextAdverse);
         }
 
-        var sent = byIdentity.Count;
-        var bounced = byIdentity.Values.Count(s => s == "bounced");
-        var complaints = byIdentity.Values.Count(s => s == "complained");
-        var unsubs = byIdentity.Values.Count(s => s == "unsubscribed");
-        return HealthFromCounts(sent, bounced, complaints, unsubs);
+        return byIdentity;
     }
+
+    static DateTimeOffset? MaxDate(DateTimeOffset? a, DateTimeOffset? b) =>
+        a is null ? b : b is null ? a : a > b ? a : b;
+
+    static DateTimeOffset? MinDate(DateTimeOffset? a, DateTimeOffset? b) =>
+        a is null ? b : b is null ? a : a < b ? a : b;
 
     /// <summary>Single-outcome ranking so one identity cannot inflate multiple rate numerators.</summary>
     internal static string WorseSuppression(string a, string b)
@@ -373,6 +491,13 @@ public sealed record AcqDeliveryHealth(
     bool Unhealthy,
     string Reason);
 
+/// <summary>Deduped recipient identity used for rolling/lifetime deliverability math.</summary>
+public sealed record AcqIdentityDelivery(
+    string Key,
+    string Status,
+    DateTimeOffset? ContactedAt,
+    DateTimeOffset? AdverseEventAt);
+
 public sealed record AcqRampDecision(int CurrentStage, int NextStage, bool Advance, string Reason);
 
 public sealed record AcqRampPersist(
@@ -383,7 +508,8 @@ public sealed record AcqRampPersist(
 
 /// <summary>
 /// Authoritative unique-recipient deliverability snapshot for Admin recovery UI.
-/// Rates use <see cref="OutreachPolicy.HealthFromProspects"/> (distinct contacted emails).
+/// Enforcement rates use rolling <see cref="OutreachPolicy.EnforcementWindowDays"/>-day
+/// <see cref="OutreachPolicy.HealthFromProspects"/>; lifetime fields are historical only.
 /// </summary>
 public sealed record AcqDeliverabilitySnapshot(
     string Campaign,
@@ -407,7 +533,21 @@ public sealed record AcqDeliverabilitySnapshot(
     double BounceStop = OutreachPolicy.BounceStop,
     double ComplaintStop = OutreachPolicy.ComplaintStop,
     double UnsubscribeStop = OutreachPolicy.UnsubscribeStop,
-    int MinSendsForRate = OutreachPolicy.MinSendsForRate
+    int MinSendsForRate = OutreachPolicy.MinSendsForRate,
+    int EnforcementWindowDays = OutreachPolicy.EnforcementWindowDays,
+    int LifetimeUniqueContacted = 0,
+    int LifetimeUniqueBounced = 0,
+    int LifetimeUniqueComplaints = 0,
+    int LifetimeUniqueUnsubscribed = 0,
+    double? LifetimeBounceRate = null,
+    double? LifetimeComplaintRate = null,
+    double? LifetimeUnsubscribeRate = null,
+    DateTimeOffset? EarliestPotentialRecoveryAt = null,
+    string? NextOwnerAction = null,
+    int ReadyInventory = 0,
+    int EffectiveDispatchCapacity = 0,
+    bool ControlledRecoveryEligible = false,
+    string MeasurementWindow = "rolling_30d"
 );
 
 public static class AcqAcquisitionStatuses
@@ -417,5 +557,8 @@ public static class AcqAcquisitionStatuses
     public const string HealthyButNoInventory = "HEALTHY_BUT_NO_INVENTORY";
     public const string AwaitingApproval = "AWAITING_APPROVAL";
     public const string EligibleForOwnerAuthorizedResume = "ELIGIBLE_FOR_OWNER_AUTHORIZED_RESUME";
+    public const string InsufficientSample = "INSUFFICIENT_SAMPLE";
+    public const string EligibleForControlledRecovery = "ELIGIBLE_FOR_CONTROLLED_RECOVERY";
+    public const string Healthy = "HEALTHY";
     public const string Active = "ACTIVE";
 }

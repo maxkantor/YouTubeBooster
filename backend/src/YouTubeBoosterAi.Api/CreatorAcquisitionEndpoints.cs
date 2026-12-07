@@ -663,10 +663,12 @@ public static class CreatorAcquisitionEndpoints
                 sendEligible = readyLane;
                 approvedEligible = readyLane;
             }
-            var deliveryHealth = OutreachPolicy.HealthFromProspects(rows);
+            var deliveryHealth = OutreachPolicy.HealthFromProspects(rows, now);
+            var lifetimeHealth = OutreachPolicy.HealthFromProspectsLifetime(rows);
+            var earliestRecovery = OutreachPolicy.EarliestPotentialRecoveryUtc(rows, now);
             var pauseStartedAt = await acq.Store.GetPauseStartedAtAsync(campaign, cancellationToken);
             var deliverability = CreatorAcquisitionService.BuildDeliverabilitySnapshot(
-                campaign, deliveryHealth, state, pauseStartedAt, readyLane, needsLane);
+                campaign, deliveryHealth, lifetimeHealth, state, pauseStartedAt, readyLane, needsLane, earliestRecovery);
             await acq.Store.SaveDeliverabilitySnapshotAsync(campaign, deliverability, cancellationToken);
 
             string? autoPauseReason = null;

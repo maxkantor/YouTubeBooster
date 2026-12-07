@@ -50,83 +50,140 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         AcqCampaignState state,
         CancellationToken cancellationToken)
     {
+        var all = await _store.ListProspectsAsync(cancellationToken);
+        var lifetime = OutreachPolicy.HealthFromProspectsLifetime(all);
+        var earliest = OutreachPolicy.EarliestPotentialRecoveryUtc(all);
         var pauseStarted = await _store.GetPauseStartedAtAsync(campaign, cancellationToken);
-        var snap = BuildDeliverabilitySnapshot(campaign, health, state, pauseStarted, readyCount: null, needsApproval: null);
+        var snap = BuildDeliverabilitySnapshot(
+            campaign, health, lifetime, state, pauseStarted, readyCount: null, needsApproval: null, earliest);
         await _store.SaveDeliverabilitySnapshotAsync(campaign, snap, cancellationToken);
     }
 
-    internal static AcqDeliverabilitySnapshot BuildDeliverabilitySnapshot(
+    public static AcqDeliverabilitySnapshot BuildDeliverabilitySnapshot(
         string campaign,
         AcqDeliveryHealth health,
         AcqCampaignState state,
         DateTimeOffset? pauseStartedAt,
         int? readyCount,
-        int? needsApproval)
+        int? needsApproval) =>
+        BuildDeliverabilitySnapshot(
+            campaign, health, lifetime: health, state, pauseStartedAt, readyCount, needsApproval, earliestRecoveryAt: null);
+
+    public static AcqDeliverabilitySnapshot BuildDeliverabilitySnapshot(
+        string campaign,
+        AcqDeliveryHealth rolling,
+        AcqDeliveryHealth lifetime,
+        AcqCampaignState state,
+        DateTimeOffset? pauseStartedAt,
+        int? readyCount,
+        int? needsApproval,
+        DateTimeOffset? earliestRecoveryAt)
     {
         var safetyPaused = state.ComplaintPause || OutreachPolicy.IsDeliverabilitySafetyReason(state.RampBlockReason);
         var ownerPaused = !state.MarketingSendingEnabled && !safetyPaused;
+        var ready = readyCount ?? 0;
         string status;
         bool resumeEligible;
+        bool controlledRecoveryEligible;
         string? resumeBlocker;
-        if (safetyPaused && health.Unhealthy)
+        string nextOwnerAction;
+
+        if (safetyPaused && rolling.Unhealthy)
         {
             status = AcqAcquisitionStatuses.SafetyPaused;
             resumeEligible = false;
+            controlledRecoveryEligible = false;
             resumeBlocker =
-                $"Unique-recipient {health.Reason} still above threshold " +
-                $"(unsub {health.Unsubscribes}/{health.Sent}; bounce {health.Bounced}/{health.Sent}; complaint {health.Complaints}/{health.Sent}). " +
-                "Suppression records are preserved; owner resume is blocked until rates are healthy.";
+                $"Rolling {OutreachPolicy.EnforcementWindowDays}d unique-recipient {rolling.Reason} still above threshold " +
+                $"(unsub {rolling.Unsubscribes}/{rolling.Sent}; bounce {rolling.Bounced}/{rolling.Sent}; complaint {rolling.Complaints}/{rolling.Sent}). " +
+                "Suppressions are preserved; owner resume is blocked until rolling rates are healthy with sufficient sample.";
+            nextOwnerAction = earliestRecoveryAt is DateTimeOffset when
+                ? $"Wait for rolling-window recovery (earliest potential {when:yyyy-MM-dd} UTC) or approve controlled-recovery policy. Do not clear pause yet."
+                : "Rolling rates remain breached; adverse events without timestamps may block natural aging. Do not clear pause.";
         }
-        else if (safetyPaused && !health.Unhealthy)
+        else if (safetyPaused && !rolling.EnoughSample)
+        {
+            status = AcqAcquisitionStatuses.EligibleForControlledRecovery;
+            resumeEligible = false;
+            controlledRecoveryEligible = true;
+            resumeBlocker =
+                "Rolling sample below MinSendsForRate after adverse events aged out (INSUFFICIENT_SAMPLE). Full resume blocked; controlled recovery requires separate owner authorization.";
+            nextOwnerAction =
+                "Review docs/growth/CONTROLLED-RECOVERY-RAMP.md and authorize controlled recovery explicitly. Automatic transition to normal sending is disabled.";
+        }
+        else if (safetyPaused && !rolling.Unhealthy)
         {
             status = AcqAcquisitionStatuses.EligibleForOwnerAuthorizedResume;
             resumeEligible = true;
+            controlledRecoveryEligible = false;
             resumeBlocker = null;
+            nextOwnerAction =
+                "Rolling rates are healthy with sufficient sample. Owner may authorize resume (fail-closed revalidation). Earliest potential recovery date is not itself authorization.";
         }
         else if (ownerPaused)
         {
             status = AcqAcquisitionStatuses.OwnerPaused;
             resumeEligible = false;
+            controlledRecoveryEligible = false;
             resumeBlocker = "Marketing sending disabled (owner pause).";
+            nextOwnerAction = "Re-enable marketing sending when ready.";
         }
-        else if ((needsApproval ?? 0) > 0 && (readyCount ?? 0) <= 0)
+        else if ((needsApproval ?? 0) > 0 && ready <= 0)
         {
             status = AcqAcquisitionStatuses.AwaitingApproval;
             resumeEligible = false;
+            controlledRecoveryEligible = false;
             resumeBlocker = null;
+            nextOwnerAction = "Review Admin Approvals queue.";
         }
-        else if ((readyCount ?? 0) <= 0)
+        else if (ready <= 0)
         {
             status = AcqAcquisitionStatuses.HealthyButNoInventory;
             resumeEligible = false;
+            controlledRecoveryEligible = false;
             resumeBlocker = null;
+            nextOwnerAction = "Continue prep (discover / contact / draft) until ready inventory is available.";
         }
         else
         {
             status = AcqAcquisitionStatuses.Active;
             resumeEligible = false;
+            controlledRecoveryEligible = false;
             resumeBlocker = null;
+            nextOwnerAction = "None — automatic acquisition may dispatch within capacity.";
         }
 
         return new AcqDeliverabilitySnapshot(
             Campaign: campaign,
             EvaluatedAt: DateTimeOffset.UtcNow,
-            UniqueContacted: health.Sent,
-            UniqueBounced: health.Bounced,
-            UniqueComplaints: health.Complaints,
-            UniqueUnsubscribed: health.Unsubscribes,
-            BounceRate: health.BounceRate,
-            ComplaintRate: health.ComplaintRate,
-            UnsubscribeRate: health.UnsubscribeRate,
-            EnoughSample: health.EnoughSample,
-            Unhealthy: health.Unhealthy,
-            Reason: health.Reason,
+            UniqueContacted: rolling.Sent,
+            UniqueBounced: rolling.Bounced,
+            UniqueComplaints: rolling.Complaints,
+            UniqueUnsubscribed: rolling.Unsubscribes,
+            BounceRate: rolling.BounceRate,
+            ComplaintRate: rolling.ComplaintRate,
+            UnsubscribeRate: rolling.UnsubscribeRate,
+            EnoughSample: rolling.EnoughSample,
+            Unhealthy: rolling.Unhealthy,
+            Reason: rolling.EnoughSample ? rolling.Reason : AcqAcquisitionStatuses.InsufficientSample,
             ComplaintPause: state.ComplaintPause,
             RampBlockReason: state.RampBlockReason,
             PauseStartedAt: pauseStartedAt,
             AcquisitionStatus: status,
             ResumeEligible: resumeEligible,
-            ResumeBlocker: resumeBlocker);
+            ResumeBlocker: resumeBlocker,
+            LifetimeUniqueContacted: lifetime.Sent,
+            LifetimeUniqueBounced: lifetime.Bounced,
+            LifetimeUniqueComplaints: lifetime.Complaints,
+            LifetimeUniqueUnsubscribed: lifetime.Unsubscribes,
+            LifetimeBounceRate: lifetime.BounceRate,
+            LifetimeComplaintRate: lifetime.ComplaintRate,
+            LifetimeUnsubscribeRate: lifetime.UnsubscribeRate,
+            EarliestPotentialRecoveryAt: earliestRecoveryAt,
+            NextOwnerAction: nextOwnerAction,
+            ReadyInventory: ready,
+            EffectiveDispatchCapacity: safetyPaused ? 0 : Math.Max(0, state.DailyLimit),
+            ControlledRecoveryEligible: controlledRecoveryEligible);
     }
 
     public async Task<AcqDeliverabilitySnapshot> EvaluateDeliverabilityAsync(
@@ -135,9 +192,11 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
     {
         var state = await LoadStateAsync(campaign, cancellationToken);
         var all = await _store.ListProspectsAsync(cancellationToken);
-        var health = OutreachPolicy.HealthFromProspects(all);
-        var cfg = await ResolveCampaignConfigAsync(campaign, cancellationToken);
         var now = DateTimeOffset.UtcNow;
+        var health = OutreachPolicy.HealthFromProspects(all, now);
+        var lifetime = OutreachPolicy.HealthFromProspectsLifetime(all);
+        var earliest = OutreachPolicy.EarliestPotentialRecoveryUtc(all, now);
+        var cfg = await ResolveCampaignConfigAsync(campaign, cancellationToken);
         var ready = all.Count(p =>
             string.Equals(p.Campaign, campaign, StringComparison.OrdinalIgnoreCase)
             && MatchesCampaignAudience(p, cfg)
@@ -147,7 +206,7 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
             && MatchesCampaignAudience(p, cfg)
             && SendLaneFor(p, now, state, all) == "needs_approval");
         var pauseStarted = await _store.GetPauseStartedAtAsync(campaign, cancellationToken);
-        var snap = BuildDeliverabilitySnapshot(campaign, health, state, pauseStarted, ready, needs);
+        var snap = BuildDeliverabilitySnapshot(campaign, health, lifetime, state, pauseStarted, ready, needs, earliest);
         await _store.SaveDeliverabilitySnapshotAsync(campaign, snap, cancellationToken);
         return snap;
     }
@@ -158,7 +217,8 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         CancellationToken cancellationToken)
     {
         var snap = await EvaluateDeliverabilityAsync(campaign, cancellationToken);
-        if (!snap.ResumeEligible)
+        // Fail closed: insufficient-sample / controlled-recovery eligibility is not full resume.
+        if (!snap.ResumeEligible || snap.ControlledRecoveryEligible || snap.Unhealthy || !snap.EnoughSample)
         {
             await _store.SaveAdminActionAsync(
                 campaign,
@@ -2143,12 +2203,14 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         var all = await _store.ListProspectsAsync(cancellationToken);
         foreach (var p in all.Where(x => string.Equals(AcqSendGuard.NormalizeEmail(x.PublicBusinessEmail), normalized, StringComparison.Ordinal)))
         {
+            var eventAt = DateTimeOffset.UtcNow;
             await _store.UpsertProspectAsync(p with
             {
                 OutreachStatus = "unsubscribed",
                 SuppressionStatus = "unsubscribed",
                 NextFollowUpAt = null,
-                UpdatedAt = DateTimeOffset.UtcNow
+                DeliverabilityEventAt = p.DeliverabilityEventAt ?? eventAt,
+                UpdatedAt = eventAt
             }, cancellationToken);
         }
     }
@@ -2285,6 +2347,8 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         var keepMessageId = string.IsNullOrWhiteSpace(p.LastSesMessageId) && !string.IsNullOrWhiteSpace(mid)
             ? mid
             : p.LastSesMessageId;
+        var eventAt = DateTimeOffset.UtcNow;
+        var stampAdverse = normalizedType is "bounce" or "complaint";
         await _store.UpsertProspectAsync(p with
         {
             OutreachStatus = nextStatus,
@@ -2293,7 +2357,10 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
             NextFollowUpAt = normalizedType is "bounce" or "complaint" or "reject"
                 ? null
                 : p.NextFollowUpAt,
-            UpdatedAt = DateTimeOffset.UtcNow
+            DeliverabilityEventAt = stampAdverse
+                ? (p.DeliverabilityEventAt ?? eventAt)
+                : p.DeliverabilityEventAt,
+            UpdatedAt = eventAt
         }, cancellationToken);
     }
 

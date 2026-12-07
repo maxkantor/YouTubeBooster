@@ -107,7 +107,9 @@ public sealed record AcqProspectRecord(
     DateTimeOffset? AnalysisTimestamp = null,
     string? AnalysisVersion = null,
     DateTimeOffset? AuditGeneratedAt = null,
-    DateTimeOffset? FirstClickedAt = null
+    DateTimeOffset? FirstClickedAt = null,
+    /// <summary>First authoritative bounce/complaint/unsubscribe event time. Never cleared by rolling windows.</summary>
+    DateTimeOffset? DeliverabilityEventAt = null
 );
 
 public sealed record AcqApprovalRecord(

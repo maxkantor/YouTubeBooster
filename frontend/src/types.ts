@@ -779,6 +779,20 @@ export type AcqDeliverabilitySnapshot = {
   complaintStop?: number;
   unsubscribeStop?: number;
   minSendsForRate?: number;
+  enforcementWindowDays?: number;
+  measurementWindow?: string;
+  lifetimeUniqueContacted?: number;
+  lifetimeUniqueBounced?: number;
+  lifetimeUniqueComplaints?: number;
+  lifetimeUniqueUnsubscribed?: number;
+  lifetimeBounceRate?: number | null;
+  lifetimeComplaintRate?: number | null;
+  lifetimeUnsubscribeRate?: number | null;
+  earliestPotentialRecoveryAt?: string | null;
+  nextOwnerAction?: string | null;
+  readyInventory?: number;
+  effectiveDispatchCapacity?: number;
+  controlledRecoveryEligible?: boolean;
 };
 
 export type AcqSummary = {

@@ -561,18 +561,171 @@ public class OutreachPolicyTests
         string id,
         string email,
         string suppression,
-        DateTimeOffset? lastContacted)
+        DateTimeOffset? lastContacted,
+        DateTimeOffset? deliverabilityEventAt = null)
     {
         var token = ("tok" + id).PadRight(32, 'a')[..32];
+        var stamp = deliverabilityEventAt ?? lastContacted ?? DateTimeOffset.UtcNow;
+        var adverse = suppression is "bounced" or "complained" or "unsubscribed";
         return new AcqProspectRecord(
             id, "Cook", "@cook", "https://www.youtube.com/@cook", "UCcook",
             "cooking", "en", "US", 12000, 100, DateTimeOffset.UtcNow.AddDays(-7), 5, "8k-20k",
             "https://example-creator.test", email, "https://example-creator.test/contact",
-            DateTimeOffset.UtcNow, "business", 25, 25, 20, 80, "completed",
+            stamp, "business", 25, 25, 20, 80, "completed",
             suppression == "bounced" ? "bounced" : "sent",
             lastContacted, suppression, CreatorAcquisitionCampaigns.Cook001,
             $"/api/public/acq/go/{token}", token, null, null, null, null, null, null, null,
-            null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, false);
+            null, null, null, null, stamp, stamp, false,
+            DeliverabilityEventAt: adverse ? stamp : null);
+    }
+
+    [Fact]
+    public void RollingWindow_ExcludesContactsAndEventsOlderThan30Days()
+    {
+        var now = DateTimeOffset.Parse("2026-12-07T12:00:00Z");
+        var rows = new List<AcqProspectRecord>();
+        for (var i = 0; i < 30; i++)
+            rows.Add(Contacted($"roll-ok{i}", $"ok{i}@ex.test", "none", now.AddDays(-i)));
+        // Aged-out unsub (31d) must not keep enforcement paused by itself.
+        rows.Add(Contacted("roll-old-unsub", "oldunsub@ex.test", "unsubscribed", now.AddDays(-40), now.AddDays(-31)));
+        var rolling = OutreachPolicy.HealthFromProspects(rows, now);
+        Assert.Equal(30, rolling.Sent);
+        Assert.Equal(0, rolling.Unsubscribes);
+        Assert.Equal("ok", rolling.Reason);
+        var life = OutreachPolicy.HealthFromProspectsLifetime(rows);
+        Assert.Equal(31, life.Sent);
+        Assert.Equal(1, life.Unsubscribes);
+    }
+
+    [Fact]
+    public void RollingWindow_Boundary_IncludesEventAtExactlyCutoff()
+    {
+        var now = DateTimeOffset.Parse("2026-12-07T12:00:00Z");
+        var cutoff = now.AddDays(-30);
+        var rows = new List<AcqProspectRecord>();
+        for (var i = 0; i < 30; i++)
+            rows.Add(Contacted($"b{i}", $"b{i}@ex.test", "none", now.AddDays(-1)));
+        rows.Add(Contacted("edge", "edge@ex.test", "unsubscribed", cutoff, cutoff));
+        var health = OutreachPolicy.HealthFromProspects(rows, now);
+        Assert.Equal(31, health.Sent);
+        Assert.Equal(1, health.Unsubscribes);
+        Assert.Equal("unsubscribe_rate", health.Reason);
+    }
+
+    [Fact]
+    public void RollingWindow_DelayedUnsubscribe_CountsAfterContactAgesOut()
+    {
+        var now = DateTimeOffset.Parse("2026-12-07T12:00:00Z");
+        var rows = new List<AcqProspectRecord>();
+        for (var i = 0; i < 30; i++)
+            rows.Add(Contacted($"d{i}", $"d{i}@ex.test", "none", now.AddDays(-2)));
+        // Contact 40d ago; unsub 5d ago — delayed event stays in numerator.
+        rows.Add(Contacted("delayed", "delayed@ex.test", "unsubscribed", now.AddDays(-40), now.AddDays(-5)));
+        var health = OutreachPolicy.HealthFromProspects(rows, now);
+        Assert.Equal(30, health.Sent);
+        Assert.Equal(1, health.Unsubscribes);
+        Assert.True(health.UnsubscribeRate is >= OutreachPolicy.UnsubscribeStop);
+    }
+
+    [Fact]
+    public void RollingWindow_MissingEventTimestamp_FailClosedKeepsAdverseInWindow()
+    {
+        var now = DateTimeOffset.Parse("2026-12-07T12:00:00Z");
+        var rows = new List<AcqProspectRecord>();
+        for (var i = 0; i < 30; i++)
+            rows.Add(Contacted($"m{i}", $"m{i}@ex.test", "none", now.AddDays(-1)));
+        var incomplete = Contacted("miss", "miss@ex.test", "unsubscribed", now.AddDays(-1)) with
+        {
+            DeliverabilityEventAt = null,
+            UpdatedAt = default,
+            LastContactedAt = now.AddDays(-1)
+        };
+        // Clear UpdatedAt via default — ResolveAdverseEventAt falls back to LastContactedAt.
+        rows.Add(incomplete);
+        var withContactFallback = OutreachPolicy.HealthFromProspects(rows, now);
+        Assert.Equal(1, withContactFallback.Unsubscribes);
+
+        var noStamp = incomplete with { LastContactedAt = null, UpdatedAt = default, DeliverabilityEventAt = null };
+        rows[^1] = noStamp;
+        // No timestamps: still counted (fail closed).
+        var health = OutreachPolicy.HealthFromProspects(rows, now);
+        Assert.Equal(1, health.Unsubscribes);
+    }
+
+    [Fact]
+    public void RollingWindow_SuppressionRemainsAfterEventAgesOut_LifetimePreserved()
+    {
+        var now = DateTimeOffset.Parse("2026-12-07T12:00:00Z");
+        var aged = Contacted("aged", "aged@ex.test", "unsubscribed", now.AddDays(-60), now.AddDays(-45));
+        var rolling = OutreachPolicy.HealthFromProspects(new[] { aged }, now);
+        Assert.Equal(0, rolling.Sent);
+        Assert.Equal(0, rolling.Unsubscribes);
+        Assert.Equal("unsubscribed", aged.SuppressionStatus);
+        var life = OutreachPolicy.HealthFromProspectsLifetime(new[] { aged });
+        Assert.Equal(1, life.Sent);
+        Assert.Equal(1, life.Unsubscribes);
+    }
+
+    [Fact]
+    public void RollingWindow_InsufficientSample_NotHealthyAndEarliestRecoveryCalculable()
+    {
+        var now = DateTimeOffset.Parse("2026-12-07T12:00:00Z");
+        var eventAt = now.AddDays(-10);
+        var rows = new List<AcqProspectRecord>();
+        for (var i = 0; i < 10; i++)
+            rows.Add(Contacted($"s{i}", $"s{i}@ex.test", "none", now.AddDays(-2)));
+        rows.Add(Contacted("u1", "u1@ex.test", "unsubscribed", eventAt, eventAt));
+        var health = OutreachPolicy.HealthFromProspects(rows, now);
+        Assert.False(health.EnoughSample);
+        Assert.False(health.Unhealthy);
+        Assert.Equal("sample_too_small", health.Reason);
+
+        // After event ages out, still insufficient — earliest recovery is when unsub leaves window.
+        var rowsPaused = new List<AcqProspectRecord>();
+        for (var i = 0; i < 30; i++)
+            rowsPaused.Add(Contacted($"p{i}", $"p{i}@ex.test", "none", now.AddDays(-1)));
+        rowsPaused.Add(Contacted("hold", "hold@ex.test", "unsubscribed", now.AddDays(-5), now.AddDays(-5)));
+        var earliest = OutreachPolicy.EarliestPotentialRecoveryUtc(rowsPaused, now);
+        Assert.NotNull(earliest);
+        Assert.Equal(now.AddDays(-5).AddDays(30).AddSeconds(1), earliest);
+        var atRecovery = OutreachPolicy.HealthFromProspects(rowsPaused, earliest, OutreachPolicy.EnforcementWindowDays);
+        Assert.False(atRecovery.Unhealthy);
+    }
+
+    [Fact]
+    public void BuildSnapshot_InsufficientSample_MarksControlledRecoveryNotFullResume()
+    {
+        var rolling = OutreachPolicy.HealthFromCounts(10, 0, 0, 1);
+        Assert.False(rolling.EnoughSample);
+        var life = OutreachPolicy.HealthFromCounts(51, 1, 0, 5);
+        var state = new AcqCampaignState(
+            MarketingSendingEnabled: true,
+            ComplaintPause: true,
+            DailyLimit: 100,
+            LastSendDayEt: null,
+            SentTodayEt: 0,
+            PostalAddress: "x",
+            FromEmail: "from@test",
+            FromName: "YB",
+            ReplyTo: "from@test",
+            ConfigSet: "yb",
+            RampBlockReason: "unsubscribe_rate");
+        var snap = CreatorAcquisitionService.BuildDeliverabilitySnapshot(
+            CreatorAcquisitionCampaigns.Cook001,
+            rolling,
+            life,
+            state,
+            pauseStartedAt: DateTimeOffset.UtcNow.AddDays(-1),
+            readyCount: 2,
+            needsApproval: 0,
+            earliestRecoveryAt: DateTimeOffset.UtcNow.AddDays(20));
+        Assert.Equal(AcqAcquisitionStatuses.EligibleForControlledRecovery, snap.AcquisitionStatus);
+        Assert.False(snap.ResumeEligible);
+        Assert.True(snap.ControlledRecoveryEligible);
+        Assert.Equal(0, snap.EffectiveDispatchCapacity);
+        Assert.Equal(2, snap.ReadyInventory);
+        Assert.Equal(51, snap.LifetimeUniqueContacted);
+        Assert.Equal(AcqAcquisitionStatuses.InsufficientSample, snap.Reason);
     }
 
     [Fact]
@@ -676,7 +829,8 @@ public class OutreachPolicyTests
             rows.Add(Contacted($"COOK-001-ok{i:D3}", $"creator{i}@example-creator.test", unsub, contacted.AddDays(-i - 1)));
         }
 
-        var health = OutreachPolicy.HealthFromProspects(rows);
+        // Lifetime visibility: older contacts still count when windowDays is null.
+        var health = OutreachPolicy.HealthFromProspectsLifetime(rows);
         Assert.Equal(49, health.Sent);
         Assert.Equal(1, health.Bounced);
         Assert.Equal(5, health.Unsubscribes);
