@@ -678,6 +678,59 @@ public class AcqAutomationUpgradeTests
     }
 
     [Fact]
+    public async Task LatchedComplaintPause_BlocksDispatch_WhenRollingSampleInsufficient()
+    {
+        var store = new InMemoryCreatorAcquisitionStore();
+        var (svc, ses) = CreateSendingService(store);
+        await svc.EnsureCook001PersistedAsync(CancellationToken.None);
+        // Rolling window: fewer than MinSendsForRate recent contacts, no current adverse events.
+        for (var i = 0; i < 10; i++)
+        {
+            await store.UpsertProspectAsync(
+                ReadyToSend($"recent-{i}", $"recent{i}@channel.test", $"UCrecent{i}") with
+                {
+                    OutreachStatus = "sent",
+                    LastContactedAt = DateTimeOffset.UtcNow.AddDays(-2),
+                    SuppressionStatus = "none",
+                    LastSesMessageId = $"ses-recent-{i}",
+                    ApprovalId = null
+                },
+                CancellationToken.None);
+        }
+        // Lifetime unsub aged out of rolling window but suppression preserved.
+        await store.UpsertProspectAsync(
+            ReadyToSend("aged-unsub", "aged-unsub@channel.test", "UCagedunsub") with
+            {
+                OutreachStatus = "unsubscribed",
+                LastContactedAt = DateTimeOffset.UtcNow.AddDays(-60),
+                SuppressionStatus = "unsubscribed",
+                DeliverabilityEventAt = DateTimeOffset.UtcNow.AddDays(-45),
+                UpdatedAt = DateTimeOffset.UtcNow.AddDays(-45),
+                LastSesMessageId = "ses-aged",
+                ApprovalId = null
+            },
+            CancellationToken.None);
+        await store.UpsertProspectAsync(
+            ReadyToSend("ready-now", "ready-now@channel.test", "UCreadynow"),
+            CancellationToken.None);
+        await store.SaveCampaignFlagsAsync(CreatorAcquisitionCampaigns.Cook001, true, true, CancellationToken.None);
+        await store.SaveRampAsync(
+            CreatorAcquisitionCampaigns.Cook001,
+            new AcqRampPersist(10, 0, "2026-12-07", "unsubscribe_rate"),
+            CancellationToken.None);
+        await svc.PromoteAutomaticReadyDraftsAsync(CreatorAcquisitionCampaigns.Cook001, null, CancellationToken.None);
+
+        var result = await svc.RunWeekdaySendAsync(CreatorAcquisitionCampaigns.Cook001, CancellationToken.None, false);
+        Assert.Equal(0, result.Sent);
+        Assert.Equal(0, result.SesAttempted);
+        Assert.Equal(0, ses.SendRawCalls);
+        Assert.Equal("DELIVERABILITY_PAUSE", result.StopReason);
+        Assert.Contains(result.Reasons, r => r.StartsWith("health_stop:", StringComparison.Ordinal));
+        var flags = await store.GetCampaignFlagsAsync(CreatorAcquisitionCampaigns.Cook001, CancellationToken.None);
+        Assert.True(flags.ComplaintPause);
+    }
+
+    [Fact]
     public async Task Resume_FailsClosed_WhenUnsubscribeRateStillHigh()
     {
         var store = new InMemoryCreatorAcquisitionStore();

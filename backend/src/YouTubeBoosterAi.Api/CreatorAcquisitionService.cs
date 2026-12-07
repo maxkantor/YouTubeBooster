@@ -1404,6 +1404,19 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
                 reasons.Add($"health_advisory:{health.Reason}");
             }
         }
+        // Latched safety pause must keep SES at 0 even after the rolling window ages to
+        // INSUFFICIENT_SAMPLE / non-unhealthy. Only owner-authorized resume clears this.
+        if (!deliverabilityPaused
+            && (state.ComplaintPause || OutreachPolicy.IsDeliverabilitySafetyReason(state.RampBlockReason)))
+        {
+            deliverabilityPaused = true;
+            remaining = 0;
+            dailyCapacityRemaining = 0;
+            reasons.Add(
+                state.ComplaintPause
+                    ? "health_stop:complaint_pause_latched"
+                    : $"health_stop:{state.RampBlockReason}");
+        }
         await PersistDeliverabilitySnapshotAsync(campaign, health, state, cancellationToken);
 
         var cfg = await ResolveCampaignConfigAsync(campaign, cancellationToken);
