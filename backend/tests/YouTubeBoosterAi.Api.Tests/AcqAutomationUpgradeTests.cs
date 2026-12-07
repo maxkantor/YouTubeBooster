@@ -789,6 +789,15 @@ public class AcqAutomationUpgradeTests
         var flags = await store.GetCampaignFlagsAsync(CreatorAcquisitionCampaigns.Cook001, CancellationToken.None);
         Assert.True(flags.ComplaintPause);
         Assert.True(flags.SendingEnabled);
+
+        var ymd = CreatorAcquisitionScoring.EasternDate(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd");
+        var persisted = await store.GetCohortRunAsync(
+            CreatorAcquisitionCampaigns.Cook001, $"COOK-001-{ymd}", CancellationToken.None);
+        Assert.False(string.IsNullOrWhiteSpace(persisted));
+        Assert.Contains("DELIVERABILITY_PAUSE", persisted!, StringComparison.Ordinal);
+        Assert.Contains("\"sesAttempted\":0", persisted!, StringComparison.Ordinal);
+        Assert.Contains("\"evaluated\":0", persisted!, StringComparison.Ordinal);
+        Assert.Contains("\"dispatchBlocked\":true", persisted!, StringComparison.Ordinal);
     }
 
     [Fact]

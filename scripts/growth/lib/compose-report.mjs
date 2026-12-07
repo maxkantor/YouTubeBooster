@@ -1371,10 +1371,22 @@ export function composeGrowthReport(opts) {
   const crmOk = dist.crmSummaryOk;
   t.push(`  DRAFTS GENERATED (obs+subject, COOK-001): ${funnel.drafted}`);
   t.push(`  NEEDS APPROVAL (Admin queue): ${dist.needsApproval ?? dist.crmBoard?.needsApproval ?? 0}`);
-  t.push(`  READY TO SEND: ${dist.inventory?.readyToSend ?? dist.crmBoard?.readyToSend ?? pipe.readyToSend ?? funnel.approved}`);
+  const inventoryReady = dist.inventory?.readyToSend ?? dist.crmBoard?.readyToSend ?? pipe.readyToSend ?? funnel.approved;
+  const dispatchEligibleNow = dist.automaticPauseReason
+    ? 0
+    : pipelineMetric(pipe.eligibleNow, crmOk);
+  const dispatchApprovedEligible = dist.automaticPauseReason
+    ? 0
+    : pipelineMetric(pipe.approvedEligibleNow, crmOk);
+  t.push(`  READY INVENTORY (prep lane; not dispatch capacity): ${inventoryReady}`);
   t.push(`  RECENTLY SENT (last ${dist.crmBoard?.recentlySentWindowDays ?? 7}d): ${dist.sentLast7Days ?? dist.crmBoard?.recentlySent ?? 0}`);
-  t.push(`  ELIGIBLE NOW (send gates): ${pipelineMetric(pipe.eligibleNow, crmOk)}`);
-  t.push(`  APPROVED ELIGIBLE NOW: ${pipelineMetric(pipe.approvedEligibleNow, crmOk)}`);
+  t.push(`  DISPATCH ELIGIBLE NOW (SES gates; 0 while safety-paused): ${dispatchEligibleNow}`);
+  t.push(`  DISPATCH APPROVED ELIGIBLE NOW: ${dispatchApprovedEligible}`);
+  if (dist.automaticPauseReason) {
+    t.push(
+      `  NOTE: Inventory may show ready drafts while effective dispatch capacity is 0 under ${dist.automaticPauseReason}.`
+    );
+  }
   t.push(`  BLOCKED BY COOLDOWN (approved): ${pipelineMetric(pipe.blockedByCooldown, crmOk)}`);
   t.push(`  BLOCKED BY EMAIL VALIDATION (approved): ${pipelineMetric(pipe.blockedByEmailValidation, crmOk)}`);
   t.push(`  BLOCKED BY QUALIFICATION (approved): ${pipelineMetric(pipe.blockedByQualification, crmOk)}`);
@@ -1548,13 +1560,24 @@ export function composeGrowthReport(opts) {
     ['COOK-001 SES ATTEMPTS', String(dist.sesAttemptedThisRun ?? dist.sendAttempts ?? 0)],
     ['COOK-001 DRAFTS GENERATED', String(dist.outreachFunnel?.drafted ?? 0)],
     ['COOK-001 NEEDS APPROVAL', String(dist.needsApproval ?? dist.crmBoard?.needsApproval ?? 0)],
-    ['COOK-001 READY TO SEND', String(dist.inventory?.readyToSend ?? dist.crmBoard?.readyToSend ?? dist.pipeline?.readyToSend ?? dist.outreachFunnel?.approved ?? 0)],
+    [
+      'COOK-001 READY INVENTORY (prep; not dispatch)',
+      String(dist.inventory?.readyToSend ?? dist.crmBoard?.readyToSend ?? dist.pipeline?.readyToSend ?? dist.outreachFunnel?.approved ?? 0)
+    ],
     [
       `COOK-001 RECENTLY SENT (${dist.crmBoard?.recentlySentWindowDays ?? 7}d)`,
       String(dist.sentLast7Days ?? dist.crmBoard?.recentlySent ?? 0)
     ],
-    ['COOK-001 ELIGIBLE NOW', pipelineMetric(dist.pipeline?.eligibleNow, dist.crmSummaryOk)],
-    ['COOK-001 APPROVED ELIGIBLE NOW', pipelineMetric(dist.pipeline?.approvedEligibleNow, dist.crmSummaryOk)],
+    [
+      'COOK-001 DISPATCH ELIGIBLE NOW',
+      dist.automaticPauseReason ? '0' : pipelineMetric(dist.pipeline?.eligibleNow, dist.crmSummaryOk)
+    ],
+    [
+      'COOK-001 DISPATCH APPROVED ELIGIBLE NOW',
+      dist.automaticPauseReason
+        ? '0'
+        : pipelineMetric(dist.pipeline?.approvedEligibleNow, dist.crmSummaryOk)
+    ],
     ['COOK-001 BLOCKED BY COOLDOWN (approved)', pipelineMetric(dist.pipeline?.blockedByCooldown, dist.crmSummaryOk)],
     [
       'COOK-001 BLOCKED BY EMAIL VALIDATION (approved)',

@@ -1394,6 +1394,41 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
 
         if (deliverabilityPaused)
         {
+            // Persist prep-only run evidence. Prior pause early-return skipped SaveCohortRun,
+            // so Dynamo had no ACQRUN even when discovery/contact/draft work executed.
+            var pausePersistKey = dryRun ? cohortRunId + "-dry" : cohortRunId;
+            await _store.SaveCohortRunAsync(campaign, pausePersistKey, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                runId = pausePersistKey,
+                sent = 0,
+                wouldSend = 0,
+                dryRun,
+                evaluated = 0,
+                sesAttempted = 0,
+                attempted = 0,
+                skipped = 0,
+                dailyLimit = state.DailyLimit,
+                reasonCounts = reasons
+                    .GroupBy(r => r, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase),
+                creatorsDiscovered = replenish.Discovered,
+                discovered = replenish.Discovered,
+                contactDiscoveryAttempted = replenish.ContactDiscoveryAttempted,
+                emailsAttempted = replenish.ContactDiscoveryAttempted,
+                processed = replenish.ContactDiscoveryAttempted,
+                publicEmailsFound = replenish.EmailsFound,
+                emailsFound = replenish.EmailsFound,
+                invalidEmails = replenish.InvalidEmails,
+                noPublicEmail = replenish.NoPublicEmail,
+                draftsPrepared = replenish.DraftsPrepared,
+                ready = CountReadyToSend(all.ToList(), cfg, state, DateTimeOffset.UtcNow),
+                readyBeforeSend = replenish.ReadyAfter,
+                stopReason = "DELIVERABILITY_PAUSE",
+                dailyCapacityRemaining = 0,
+                sendCapacityRemaining = 0,
+                dispatchBlocked = true
+            }), cancellationToken);
+
             // Keep configured DailyLimit in the result (do not report 0 — that confuses
             // "effective capacity held at 0" with "campaign limit misconfigured to 0").
             return new AcqWeekdaySendResult(

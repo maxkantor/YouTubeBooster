@@ -246,9 +246,10 @@ function buildDistribution(sendData, todayYmd, opts, snapshot) {
     exactAction = `[DRY-RUN] COOK-001 daily probe (${(sendData.verifiedProspectIds || []).length} verified candidates)`;
   } else if (deliverabilityPaused) {
     exactAction =
-      `DELIVERABILITY SAFETY PAUSE — sending held. Reason: ${rampBlockReason || healthReason || 'deliverability'}. ` +
-      `Configured DailyLimit ${configuredDailyLimit} (maximum). Effective send capacity this run: 0. ` +
-      `Discovery/SES not executed while paused. Stop: ${finalStopReason}.`;
+      `DELIVERABILITY SAFETY PAUSE — SES dispatch held at 0. Reason: ${rampBlockReason || healthReason || 'deliverability'}. ` +
+      `Configured DailyLimit ${configuredDailyLimit} (maximum). Effective dispatch capacity this run: 0. ` +
+      `Safe prep this run: discovered=${creatorsDiscovered}; contactAttempts=${contactAttempted}; publicEmails=${publicEmailsFound}; draftsPrepared=${draftsPrepared}; invocations=${send.invocations ?? 0}. ` +
+      `Prospects evaluated for SES=${evaluated}. Stop: ${finalStopReason}.`;
   } else if (sesAccepted === 0) {
     const dominant = dominantSkipReason(reasonCounts);
     exactAction = `DISTRIBUTION FAILED / BLOCKED — SES accepted 0. Dominant skip: ${dominant}. Evaluated ${evaluated}, SES attempts ${sesAttempted}. Stop: ${finalStopReason || 'n/a'}.`;

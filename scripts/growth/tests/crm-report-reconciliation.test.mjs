@@ -120,7 +120,7 @@ test('composeGrowthReport merges CRM board into subject and body', () => {
   assert.match(report.subject, /ACTION REQUIRED/);
   assert.match(report.text, /Needs approval: 16/);
   assert.match(report.text, /NEEDS APPROVAL \(Admin queue\): 16/);
-  assert.match(report.text, /ELIGIBLE NOW \(send gates\): 0/);
+  assert.match(report.text, /DISPATCH ELIGIBLE NOW \(SES gates; 0 while safety-paused\): 0/);
   assert.match(report.text, /BLOCKED BY EMAIL VALIDATION \(approved\): 0/);
   assert.match(report.text, /SKIPPED REASONS \(all COOK-001 candidates/);
   assert.match(report.text, /INVALID_EMAIL: 21/);
@@ -242,7 +242,7 @@ test('automatic COOK-001 report does not ask Max to open Approvals', () => {
   assert.doesNotMatch(report.subject, /ACTION REQUIRED/);
   assert.match(report.text, /AUTOMATIC ACQUISITION: RUNNING/);
   assert.match(report.text, /Owner action required: NONE/);
-  assert.match(report.text, /READY TO SEND: 5/);
+  assert.match(report.text, /READY INVENTORY \(prep lane; not dispatch capacity\): 5/);
   assert.doesNotMatch(report.text, /MAX — ACTION REQUIRED/);
   assert.doesNotMatch(report.html, /OPEN APPROVALS/);
 });

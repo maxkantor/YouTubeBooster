@@ -50,6 +50,33 @@ test('unsubscribed / invented APR package is rejected by validation', () => {
   assert.equal(v.dist.blockingApproval, false);
   assert.ok(v.errors.some((e) => /needsApproval=0|narrative|approval/i.test(e)));
   assert.ok(v.errors.some((e) => /pause/i.test(e)) || /preserve safety pause/i.test(v.notes));
+  assert.doesNotMatch(v.notes, /APR-20261127/i);
+  assert.doesNotMatch(v.notes, /rejected-nonexistent-approval-id/i);
+});
+
+test('paused report distinguishes ready inventory from zero dispatch eligibility', () => {
+  const report = composeGrowthReport({
+    snapshot: { sources: {}, windows: { '7d': { metrics: {} }, '30d': { metrics: {} } } },
+    health: { ok: true, checks: [] },
+    experiments: [],
+    generatedAt: '2026-12-07T13:10:00.000Z',
+    notes: '',
+    distribution: {
+      needsApproval: 0,
+      crmSummaryOk: true,
+      automaticSending: false,
+      automaticPauseReason: 'DELIVERABILITY SAFETY PAUSE (unsubscribe_rate: 5/51 unsub unique = 9.8%)',
+      sesAcceptedThisRun: 0,
+      prospectsEvaluated: 0,
+      inventory: { readyToSend: 2 },
+      pipeline: { eligibleNow: 2, approvedEligibleNow: 2, readyToSend: 2 },
+      crmBoard: { readyToSend: 2, needsApproval: 0 },
+      clicks: { today: 0, last7Days: 0, lifetime: 1 }
+    }
+  });
+  assert.match(report.text, /READY INVENTORY[\s\S]*2/i);
+  assert.match(report.text, /DISPATCH ELIGIBLE NOW[\s\S]*0/i);
+  assert.match(report.text, /effective dispatch capacity is 0|DISPATCH ELIGIBLE NOW \(SES gates; 0 while safety-paused\): 0/i);
 });
 
 test('lifetime click is not presented as this-run cohort click when SES=0', () => {

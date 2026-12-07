@@ -89,9 +89,14 @@ export function validateGrowthReportConsistency(input = {}) {
   let notes = notesIn;
   if (errors.length) {
     // Strip unsafe invented packages from notes; keep a short failure summary.
+    // Do not leave a token that looks like an approval id still awaiting action.
     notes = notes
-      .replace(/APR-\d{8}[^\s]*/gi, '[rejected-nonexistent-approval-id]')
-      .replace(/clear (the )?(COOK-001 )?(safety |deliverability )?pause/gi, 'preserve safety pause');
+      .replace(/APR-\d{8}[^\s]*/gi, '')
+      .replace(/\[rejected-nonexistent-approval-id\]/gi, '')
+      .replace(/clear (the )?(COOK-001 )?(safety |deliverability )?pause/gi, 'preserve safety pause')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
     if (/BLOCKING/i.test(decision) && needs <= 0) {
       decision = '';
     }
