@@ -42,6 +42,19 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-08 — EXP-002 overdue eval + COOK-001 deliverability pause (no SES)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (due eval **2026-12-07** completed). EXP-004 **Keep** (COLLECTING; lifetime sent **60**, clicked **1**, paid **0**). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through **2026-12-07**: **0** checkout_started events, **0** verified product-attributed customers). |
+| Distribution | **Not executed.** COOK-001 weekday path attempted; SES accepted this run: **0**. Stop: `DELIVERABILITY_PAUSE` / `health_stop:complaint_pause_latched` (`automaticSending: false`). CRM `needsApproval`: **0** (do not invent blocking APR). `eligibleNow`: **2** blocked by pause. Lifetime CRM SENT: **60**. |
+| Owner action | Clear **DELIVERABILITY SAFETY PAUSE** in Admin CRM (owner-authorized only) before automatic COOK-001 resumes; controlled recovery may require separate authorization per `ELIGIBLE_FOR_CONTROLLED_RECOVERY`. |
+| GA4 7d (events) | session_start **30** · audit_started **1** · audit_completed **1** · pricing_viewed **8** · checkout_started **0** (data-through **2026-12-07** ET). |
+| GA4 30d (events) | session_start **657** · audit_started **16** · audit_completed **12** · pricing_viewed **43** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. |
+| Evaluation date | EXP-002 next: first verified customer or **2026-12-14**. EXP-004 next: first outreach click or after deliverability unpause + 10 new sends. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
