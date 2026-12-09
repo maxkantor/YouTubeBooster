@@ -42,6 +42,19 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-09 — Due EXP-002 eval + COOK-001 deliverability pause (distribution held)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (due eval completed 2026-12-09). EXP-004 **Inconclusive** (pause blocks new sends). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through 2026-12-08: 0 checkout_started events, 0 verified product-attributed customers). |
+| Distribution | **Not executed.** COOK-001 **health_stop:complaint_pause_latched** (DELIVERABILITY SAFETY PAUSE; `sample_too_small`). SES accepted this run: **0**. Prepared auto-eligible queue **2** (@thedefineddish, @lovelemonsfood) when owner-authorized resume clears pause. CRM **needsApproval 0**. |
+| GA4 7d (events) | session_start **24** · audit_started **0** · audit_completed **0** · pricing_viewed **7** · checkout_started **0** (data-through **2026-12-08** ET). |
+| GA4 30d (events) | session_start **650** · audit_started **16** · audit_completed **12** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0**. |
+| Evaluation date | EXP-002 next: first verified customer or **2026-12-14**. EXP-004 next: deliverability unpause + 10 new sends or first outreach click. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
