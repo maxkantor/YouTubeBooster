@@ -42,6 +42,21 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-10 — Midday cron: deliverability pause holds COOK-001 (EXP-002 eval Keep)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (eval due 2026-12-07 completed). EXP-004 **Inconclusive** (deliverability pause blocks new sends). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through **2026-12-09**: 0 checkout_started events, 0 verified product-attributed customers). |
+| Distribution | **Not executed.** COOK-001 weekday path `health_stop:complaint_pause_latched` (DELIVERABILITY SAFETY PAUSE · `sample_too_small`). SES accepted this run: **0**. CRM `needsApproval`: **0** — no named-recipient batch queued. Ready inventory: **2** (@thedefineddish, @lovelemonsfood). Controlled-recovery ramp remains **PROPOSED** (`docs/growth/CONTROLLED-RECOVERY-RAMP.md`) — separate owner authorization; do not clear pause without approval. |
+| GA4 7d (events) | session_start **30** · audit_started **0** · audit_completed **0** · pricing_viewed **7** · checkout_started **0** (data-through **2026-12-09** ET). |
+| GA4 30d (events) | session_start **652** · audit_started **16** · audit_completed **12** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0** (API summary this run). |
+| Blocker removed | Growth CRM admin login failed when `aws` was only under `~/.local/bin` — `load-crm-acquisition.mjs` now uses `spawnAws` (same as collectors). |
+| Evaluation date | EXP-002 next: first verified customer or **2026-12-17**. EXP-004 next: first outreach click or after owner-authorized controlled recovery sends. |
+| Admin email | SSM dedupe: report already sent **2026-12-10** ET (`compose-and-send` 06:00Z); this run did **not** send a second email. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
