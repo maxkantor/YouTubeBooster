@@ -7,6 +7,7 @@ export function normalizeSkipReason(raw) {
   const r = String(raw || '').trim().toLowerCase();
   if (r.startsWith('ses:')) return r.includes('reject') ? 'SES_REJECTED' : 'SES_ERROR';
   if (r.includes('health_stop')) {
+    if (r.includes('complaint_pause') || r.includes('latched')) return 'SAFETY_PAUSED';
     if (r.includes('bounce')) return 'SAFETY_PAUSED_BOUNCE';
     if (r.includes('complaint')) return 'SAFETY_PAUSED_COMPLAINT';
     if (r.includes('unsubscribe')) return 'SAFETY_PAUSED_UNSUBSCRIBE';

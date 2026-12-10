@@ -1339,11 +1339,13 @@ export function composeGrowthReport(opts) {
     `CRM Approvals queue: ${
       dist.automaticPauseReason
         ? `AUTOMATIC ACQUISITION: SAFETY_PAUSED — ${dist.automaticPauseReason}`
-        : isAcquisitionRunning(dist)
-          ? 'AUTOMATIC ACQUISITION: RUNNING — owner action NONE'
-          : Number(dist.needsApproval ?? 0) > 0
-            ? `ACTION REQUIRED — ${dist.needsApproval} need approval`
-            : 'No drafts waiting'
+        : dist.controlledRecoveryActive
+          ? `AUTOMATIC ACQUISITION: CONTROLLED_RECOVERY (step ${dist.controlledRecoveryStep ?? 1}, max ${dist.controlledRecoveryDailyCap ?? dist.effectiveDailyCapacity ?? 2}/day; configured ceiling ${dist.dailyLimit ?? 100})`
+          : isAcquisitionRunning(dist)
+            ? 'AUTOMATIC ACQUISITION: RUNNING — owner action NONE'
+            : Number(dist.needsApproval ?? 0) > 0
+              ? `ACTION REQUIRED — ${dist.needsApproval} need approval`
+              : 'No drafts waiting'
     }`
   );
   t.push(`Exact action prepared: ${dist.exactActionPrepared}`);

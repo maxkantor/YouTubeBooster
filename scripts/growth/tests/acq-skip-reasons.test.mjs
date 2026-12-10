@@ -28,9 +28,11 @@ test('health_stop:unsubscribe_rate maps to SAFETY_PAUSED_UNSUBSCRIBE', () => {
   assert.equal(counts.SAFETY_ADVISORY_UNSUBSCRIBE || 0, 0);
 });
 
-test('health_stop bounce and complaint remain distinct hard pauses', () => {
+test('health_stop bounce and complaint remain distinct hard pauses without mislabeling latched pause', () => {
   assert.equal(aggregateSkipReasons(['health_stop:bounce_rate']).SAFETY_PAUSED_BOUNCE, 1);
   assert.equal(aggregateSkipReasons(['health_stop:complaint_rate']).SAFETY_PAUSED_COMPLAINT, 1);
+  assert.equal(aggregateSkipReasons(['health_stop:complaint_pause_latched']).SAFETY_PAUSED, 1);
+  assert.equal(aggregateSkipReasons(['health_stop:complaint_pause_latched']).SAFETY_PAUSED_COMPLAINT || 0, 0);
 });
 
 test('resolveAcquisitionSendingStatus hard-stops unsubscribe_rate', () => {

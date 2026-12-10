@@ -793,6 +793,11 @@ export type AcqDeliverabilitySnapshot = {
   readyInventory?: number;
   effectiveDispatchCapacity?: number;
   controlledRecoveryEligible?: boolean;
+  controlledRecoveryActive?: boolean;
+  controlledRecoveryStep?: number | null;
+  controlledRecoveryDailyCap?: number | null;
+  controlledRecoveryAuthorizedAt?: string | null;
+  controlledRecoveryStepStartedAt?: string | null;
 };
 
 export type AcqSummary = {

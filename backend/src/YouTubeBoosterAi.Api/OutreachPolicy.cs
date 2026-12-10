@@ -13,6 +13,10 @@ public static class OutreachPolicy
     public const int MinSendsForRate = 30;
     /// <summary>Enforcement measurement window for bounce/complaint/unsubscribe rates (days).</summary>
     public const int EnforcementWindowDays = 30;
+    /// <summary>Controlled recovery daily caps by step (1-based): 2 -> 5 -> 10.</summary>
+    public static readonly int[] ControlledRecoveryCaps = [2, 5, 10];
+    /// <summary>Minimum observation window (hours) per controlled recovery step before advancing.</summary>
+    public const int ControlledRecoveryStepObservationHours = 72;
     public const int SendingDaysBeforeRamp = 3;
     public const int EvalMinSends = 100;
     public const int EvalMinDays = 14;
@@ -349,8 +353,102 @@ public static class OutreachPolicy
         };
     }
 
+    public static int ControlledRecoveryDailyCap(int step)
+    {
+        var idx = Math.Clamp(step - 1, 0, ControlledRecoveryCaps.Length - 1);
+        return ControlledRecoveryCaps[idx];
+    }
+
+    /// <summary>
+    /// During controlled recovery, monitor individual adverse events even when sample &lt; MinSendsForRate.
+    /// Any new complaint, hard bounce, or unsubscribe at or after AuthorizedAt stops the ramp immediately.
+    /// </summary>
+    public static string? FindNewRecoveryAdverseEvent(
+        IEnumerable<AcqProspectRecord> prospects,
+        DateTimeOffset authorizedAtUtc)
+    {
+        var hasBounce = false;
+        var hasUnsub = false;
+        foreach (var p in prospects)
+        {
+            var status = (p.SuppressionStatus ?? "none").Trim().ToLowerInvariant();
+            if (!IsAdverseSuppression(status)) continue;
+            var eventAt = ResolveAdverseEventAt(p);
+            if (eventAt is null || eventAt.Value < authorizedAtUtc) continue;
+            if (status == "complained") return "complaint_rate";
+            if (status == "bounced") hasBounce = true;
+            if (status == "unsubscribed") hasUnsub = true;
+        }
+        if (hasBounce) return "bounce_rate";
+        if (hasUnsub) return "unsubscribe_rate";
+        return null;
+    }
+
+    /// <summary>
+    /// Requires actual delivery/engagement confirmation since step start; missing delivery
+    /// feedback ("sent" only) is never treated as successful delivery.
+    /// </summary>
+    public static bool HasConfirmedDeliverySince(
+        IEnumerable<AcqProspectRecord> prospects,
+        DateTimeOffset sinceUtc)
+    {
+        foreach (var p in prospects)
+        {
+            if (p.LastContactedAt is null || p.LastContactedAt.Value < sinceUtc) continue;
+            if (!string.Equals(p.SuppressionStatus ?? "none", "none", StringComparison.OrdinalIgnoreCase)) continue;
+            var status = (p.OutreachStatus ?? "").Trim().ToLowerInvariant();
+            if (status is "delivered" or "clicked" or "replied" or "interested" or "audit_started"
+                or "audit_completed" or "pricing_viewed" or "checkout_started" or "customer")
+                return true;
+        }
+        return false;
+    }
+
+    public static (AcqControlledRecoveryState Next, bool ExitedToNormal, string? StoppedBy) EvaluateControlledRecovery(
+        AcqControlledRecoveryState current,
+        IEnumerable<AcqProspectRecord> prospects,
+        AcqDeliveryHealth rolling,
+        DateTimeOffset nowUtc)
+    {
+        if (!current.Active) return (current, false, null);
+
+        var newAdverse = FindNewRecoveryAdverseEvent(prospects, current.AuthorizedAt);
+        if (newAdverse is not null || rolling.Unhealthy)
+        {
+            var reason = newAdverse ?? rolling.Reason;
+            return (current with { Active = false, StopReason = reason, StoppedAt = nowUtc }, false, reason);
+        }
+
+        if (rolling.EnoughSample && !rolling.Unhealthy)
+        {
+            return (
+                current with { Active = false, LastAdvancedAt = nowUtc, StopReason = "graduated_to_normal" },
+                true,
+                null);
+        }
+
+        if (current.Step < ControlledRecoveryCaps.Length
+            && (nowUtc - current.StepStartedAt).TotalHours >= ControlledRecoveryStepObservationHours
+            && HasConfirmedDeliverySince(prospects, current.StepStartedAt))
+        {
+            return (
+                current with
+                {
+                    Step = current.Step + 1,
+                    StepStartedAt = nowUtc,
+                    LastAdvancedAt = nowUtc
+                },
+                false,
+                null);
+        }
+
+        return (current, false, null);
+    }
+
     internal static string ClassifyHealthStop(string r)
     {
+        if (r.Contains("complaint_pause", StringComparison.Ordinal) || r.Contains("latched", StringComparison.Ordinal))
+            return "SAFETY_PAUSED";
         if (r.Contains("bounce", StringComparison.Ordinal)) return "SAFETY_PAUSED_BOUNCE";
         if (r.Contains("complaint", StringComparison.Ordinal)) return "SAFETY_PAUSED_COMPLAINT";
         if (r.Contains("unsubscribe", StringComparison.Ordinal)) return "SAFETY_PAUSED_UNSUBSCRIBE";
@@ -500,6 +598,17 @@ public sealed record AcqIdentityDelivery(
 
 public sealed record AcqRampDecision(int CurrentStage, int NextStage, bool Advance, string Reason);
 
+public sealed record AcqControlledRecoveryState(
+    bool Active,
+    int Step,
+    DateTimeOffset AuthorizedAt,
+    string AuthorizedBy,
+    DateTimeOffset StepStartedAt,
+    DateTimeOffset? LastAdvancedAt = null,
+    string? StopReason = null,
+    DateTimeOffset? StoppedAt = null
+);
+
 public sealed record AcqRampPersist(
     int Stage,
     int SendingDaysAtStage,
@@ -547,7 +656,12 @@ public sealed record AcqDeliverabilitySnapshot(
     int ReadyInventory = 0,
     int EffectiveDispatchCapacity = 0,
     bool ControlledRecoveryEligible = false,
-    string MeasurementWindow = "rolling_30d"
+    string MeasurementWindow = "rolling_30d",
+    bool ControlledRecoveryActive = false,
+    int? ControlledRecoveryStep = null,
+    int? ControlledRecoveryDailyCap = null,
+    DateTimeOffset? ControlledRecoveryAuthorizedAt = null,
+    DateTimeOffset? ControlledRecoveryStepStartedAt = null
 );
 
 public static class AcqAcquisitionStatuses
@@ -559,6 +673,7 @@ public static class AcqAcquisitionStatuses
     public const string EligibleForOwnerAuthorizedResume = "ELIGIBLE_FOR_OWNER_AUTHORIZED_RESUME";
     public const string InsufficientSample = "INSUFFICIENT_SAMPLE";
     public const string EligibleForControlledRecovery = "ELIGIBLE_FOR_CONTROLLED_RECOVERY";
+    public const string ControlledRecovery = "CONTROLLED_RECOVERY";
     public const string Healthy = "HEALTHY";
     public const string Active = "ACTIVE";
 }

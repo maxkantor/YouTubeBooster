@@ -257,6 +257,15 @@ function buildDistribution(sendData, todayYmd, opts, snapshot) {
 
   const automaticSending = sendingStatus.automaticSending;
   const automaticPauseReason = sendingStatus.automaticPauseReason;
+  const crmDeliv = crm.deliverability || null;
+  const controlledRecoveryActive = crmDeliv?.controlledRecoveryActive === true;
+  const controlledRecoveryCap = Number(crmDeliv?.controlledRecoveryDailyCap ?? 0) || null;
+  const effectiveCapacity = deliverabilityPaused
+    ? 0
+    : controlledRecoveryActive && controlledRecoveryCap
+      ? Math.min(dailyLimit, controlledRecoveryCap)
+      : dailyLimit;
+  const fmtPct = (v) => (v == null || !Number.isFinite(Number(v)) ? 'n/a (INSUFFICIENT_SAMPLE)' : `${(Number(v) * 100).toFixed(2)}%`);
 
   return {
     // Scheduler/config may be enabled while distribution is not permitted.
@@ -308,8 +317,21 @@ function buildDistribution(sendData, todayYmd, opts, snapshot) {
     automaticSending,
     sendingMode: crm.sendingMode || 'automatic',
     automaticPauseReason,
+    controlledRecoveryActive,
+    controlledRecoveryStep: crmDeliv?.controlledRecoveryStep ?? null,
+    controlledRecoveryDailyCap: controlledRecoveryCap,
+    acquisitionMode: deliverabilityPaused
+      ? 'SAFETY_PAUSED'
+      : controlledRecoveryActive
+        ? 'CONTROLLED_RECOVERY'
+        : automaticSending
+          ? 'NORMAL_AUTOMATIC'
+          : 'PAUSED',
     dailyLimit: dailyLimit,
-    dailyRemaining: deliverabilityPaused ? 0 : Number(crm.dailyRemaining ?? Math.max(0, dailyLimit - (crm.sentToday || 0))) || 0,
+    effectiveDailyCapacity: effectiveCapacity,
+    dailyRemaining: deliverabilityPaused
+      ? 0
+      : Number(crm.dailyRemaining ?? Math.max(0, effectiveCapacity - (crm.sentToday || 0))) || 0,
     crmSummaryOk: crm.ok !== false && (sendData.crmSummary || crm.dailyLimit != null),
     outreachFunnel: {
       drafted: funnel.drafted ?? crm.draftsGenerated ?? 0,
@@ -338,18 +360,30 @@ function buildDistribution(sendData, todayYmd, opts, snapshot) {
       rampBlockReason: rampBlockReason || (deliverabilityPaused ? 'bounce_rate' : null)
     },
     deliverability: {
-      bounceRate: deliverabilityPaused && healthReason === 'bounce_rate' ? 'at/above stop threshold (≥3%)' : 'see CRM',
-      complaintRate: deliverabilityPaused && healthReason === 'complaint_rate' ? 'at/above stop threshold' : 'see CRM',
+      measurementWindow: crmDeliv?.measurementWindow || 'rolling_30d',
+      rolling30d: crmDeliv
+        ? `${crmDeliv.uniqueContacted ?? 0} contacted; unsub ${crmDeliv.uniqueUnsubscribed ?? 0} (${fmtPct(crmDeliv.unsubscribeRate)}); bounce ${crmDeliv.uniqueBounced ?? 0} (${fmtPct(crmDeliv.bounceRate)}); complaint ${crmDeliv.uniqueComplaints ?? 0} (${fmtPct(crmDeliv.complaintRate)}); status=${crmDeliv.acquisitionStatus || 'n/a'}`
+        : 'see CRM',
+      lifetimeHistorical: crmDeliv
+        ? `${crmDeliv.lifetimeUniqueContacted ?? 0} contacted; unsub ${crmDeliv.lifetimeUniqueUnsubscribed ?? 0} (${fmtPct(crmDeliv.lifetimeUnsubscribeRate)}); bounce ${crmDeliv.lifetimeUniqueBounced ?? 0} (${fmtPct(crmDeliv.lifetimeBounceRate)}); complaint ${crmDeliv.lifetimeUniqueComplaints ?? 0}`
+        : 'see CRM',
+      bounceRate: deliverabilityPaused && healthReason === 'bounce_rate' ? 'at/above stop threshold (≥3%)' : crmDeliv ? fmtPct(crmDeliv.bounceRate) : 'see CRM',
+      complaintRate: deliverabilityPaused && healthReason === 'complaint_rate' ? 'at/above stop threshold' : crmDeliv ? fmtPct(crmDeliv.complaintRate) : 'see CRM',
       unsubscribeRate:
         deliverabilityPaused && healthReason === 'unsubscribe_rate'
           ? 'at/above stop threshold (≥2%)'
-          : 'see CRM',
+          : crmDeliv
+            ? fmtPct(crmDeliv.unsubscribeRate)
+            : 'see CRM',
       dailyLimit: dailyLimit,
+      effectiveDailyCapacity: effectiveCapacity,
       nextRampDecision: deliverabilityPaused
         ? `PAUSED — ${rampBlockReason || healthReason}; configured DailyLimit ${configuredDailyLimit} remains the maximum; effective send capacity 0 until pause clears`
-        : rampBlockReason
-          ? `hold; ${rampBlockReason}`
-          : `DailyLimit ${configuredDailyLimit} is a maximum (not a send target)`
+        : controlledRecoveryActive
+          ? `CONTROLLED_RECOVERY step ${crmDeliv?.controlledRecoveryStep ?? 1} — effective max ${effectiveCapacity}/day (configured ceiling ${configuredDailyLimit}); immediate stop on any new bounce/complaint/unsub`
+          : rampBlockReason
+            ? `hold; ${rampBlockReason}`
+            : `DailyLimit ${configuredDailyLimit} is a maximum (not a send target)`
     }
   };
 }

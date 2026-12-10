@@ -34,6 +34,8 @@ public interface ICreatorAcquisitionStore
     Task SaveAdminActionAsync(string campaign, string action, string actor, string detailJson, CancellationToken cancellationToken);
     Task<AcqRampPersist> GetRampAsync(string campaign, CancellationToken cancellationToken);
     Task SaveRampAsync(string campaign, AcqRampPersist ramp, CancellationToken cancellationToken);
+    Task<AcqControlledRecoveryState?> GetControlledRecoveryAsync(string campaign, CancellationToken cancellationToken);
+    Task SaveControlledRecoveryAsync(string campaign, AcqControlledRecoveryState recovery, CancellationToken cancellationToken);
     Task SaveCohortRunAsync(string campaign, string runId, string json, CancellationToken cancellationToken);
     Task<string?> GetCohortRunAsync(string campaign, string runId, CancellationToken cancellationToken);
 }
@@ -45,6 +47,7 @@ public sealed class InMemoryCreatorAcquisitionStore : ICreatorAcquisitionStore
     private readonly ConcurrentDictionary<string, byte> _idempotency = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (bool Sending, bool Pause, DateTimeOffset? PauseStartedAt)> _flags = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, AcqRampPersist> _ramps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, AcqControlledRecoveryState> _recovery = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _cohorts = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, AcqDeliverabilitySnapshot> _health = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _adminActions = new(StringComparer.OrdinalIgnoreCase);
@@ -221,6 +224,18 @@ public sealed class InMemoryCreatorAcquisitionStore : ICreatorAcquisitionStore
     public Task SaveRampAsync(string campaign, AcqRampPersist ramp, CancellationToken cancellationToken)
     {
         _ramps[campaign] = ramp;
+        return Task.CompletedTask;
+    }
+
+    public Task<AcqControlledRecoveryState?> GetControlledRecoveryAsync(string campaign, CancellationToken cancellationToken)
+    {
+        _recovery.TryGetValue(campaign, out var state);
+        return Task.FromResult<AcqControlledRecoveryState?>(state);
+    }
+
+    public Task SaveControlledRecoveryAsync(string campaign, AcqControlledRecoveryState recovery, CancellationToken cancellationToken)
+    {
+        _recovery[campaign] = recovery;
         return Task.CompletedTask;
     }
 
@@ -693,6 +708,37 @@ public sealed class DynamoCreatorAcquisitionStore : ICreatorAcquisitionStore
                 ["pk"] = S($"ACQRAMP#{campaign}"),
                 ["sk"] = S("META"),
                 ["payload"] = S(JsonSerializer.Serialize(ramp, AcqJson.Options))
+            }
+        }, cancellationToken);
+    }
+
+    public async Task<AcqControlledRecoveryState?> GetControlledRecoveryAsync(string campaign, CancellationToken cancellationToken)
+    {
+        var res = await _db.GetItemAsync(new GetItemRequest
+        {
+            TableName = Table,
+            Key = new Dictionary<string, AttributeValue>
+            {
+                ["pk"] = S($"ACQRECOVERY#{campaign}"),
+                ["sk"] = S("META")
+            }
+        }, cancellationToken);
+        var json = res.Item?.GetValueOrDefault("payload")?.S;
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        return JsonSerializer.Deserialize<AcqControlledRecoveryState>(json, AcqJson.Options);
+    }
+
+    public async Task SaveControlledRecoveryAsync(string campaign, AcqControlledRecoveryState recovery, CancellationToken cancellationToken)
+    {
+        await _db.PutItemAsync(new PutItemRequest
+        {
+            TableName = Table,
+            Item = new Dictionary<string, AttributeValue>
+            {
+                ["pk"] = S($"ACQRECOVERY#{campaign}"),
+                ["sk"] = S("META"),
+                ["payload"] = S(JsonSerializer.Serialize(recovery, AcqJson.Options)),
+                ["updatedAt"] = S(DateTimeOffset.UtcNow.ToString("O"))
             }
         }, cancellationToken);
     }

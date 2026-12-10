@@ -54,8 +54,9 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         var lifetime = OutreachPolicy.HealthFromProspectsLifetime(all);
         var earliest = OutreachPolicy.EarliestPotentialRecoveryUtc(all);
         var pauseStarted = await _store.GetPauseStartedAtAsync(campaign, cancellationToken);
+        var recovery = await _store.GetControlledRecoveryAsync(campaign, cancellationToken);
         var snap = BuildDeliverabilitySnapshot(
-            campaign, health, lifetime, state, pauseStarted, readyCount: null, needsApproval: null, earliest);
+            campaign, health, lifetime, state, pauseStarted, readyCount: null, needsApproval: null, earliest, recovery);
         await _store.SaveDeliverabilitySnapshotAsync(campaign, snap, cancellationToken);
     }
 
@@ -67,7 +68,7 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         int? readyCount,
         int? needsApproval) =>
         BuildDeliverabilitySnapshot(
-            campaign, health, lifetime: health, state, pauseStartedAt, readyCount, needsApproval, earliestRecoveryAt: null);
+            campaign, health, lifetime: health, state, pauseStartedAt, readyCount, needsApproval, earliestRecoveryAt: null, recovery: null);
 
     public static AcqDeliverabilitySnapshot BuildDeliverabilitySnapshot(
         string campaign,
@@ -77,10 +78,13 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         DateTimeOffset? pauseStartedAt,
         int? readyCount,
         int? needsApproval,
-        DateTimeOffset? earliestRecoveryAt)
+        DateTimeOffset? earliestRecoveryAt,
+        AcqControlledRecoveryState? recovery = null)
     {
         var safetyPaused = state.ComplaintPause || OutreachPolicy.IsDeliverabilitySafetyReason(state.RampBlockReason);
         var ownerPaused = !state.MarketingSendingEnabled && !safetyPaused;
+        var recoveryActive = recovery is { Active: true } && !safetyPaused && !ownerPaused && !rolling.Unhealthy;
+        var recoveryCap = recoveryActive ? OutreachPolicy.ControlledRecoveryDailyCap(recovery!.Step) : (int?)null;
         var ready = readyCount ?? 0;
         string status;
         bool resumeEligible;
@@ -109,7 +113,7 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
             resumeBlocker =
                 "Rolling sample below MinSendsForRate after adverse events aged out (INSUFFICIENT_SAMPLE). Full resume blocked; controlled recovery requires separate owner authorization.";
             nextOwnerAction =
-                "Review docs/growth/CONTROLLED-RECOVERY-RAMP.md and authorize controlled recovery explicitly. Automatic transition to normal sending is disabled.";
+                "Authorize controlled recovery (2 -> 5 -> 10/day ramp; 72h observation + confirmed delivery per step; immediate stop on any new adverse event).";
         }
         else if (safetyPaused && !rolling.Unhealthy)
         {
@@ -127,6 +131,16 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
             controlledRecoveryEligible = false;
             resumeBlocker = "Marketing sending disabled (owner pause).";
             nextOwnerAction = "Re-enable marketing sending when ready.";
+        }
+        else if (recoveryActive)
+        {
+            status = AcqAcquisitionStatuses.ControlledRecovery;
+            resumeEligible = false;
+            controlledRecoveryEligible = false;
+            resumeBlocker = null;
+            nextOwnerAction =
+                $"Controlled recovery step {recovery!.Step} active (max {recoveryCap}/day; configured ceiling {state.DailyLimit}). " +
+                "Monitoring individual adverse events; progresses after >=72h with confirmed delivery.";
         }
         else if ((needsApproval ?? 0) > 0 && ready <= 0)
         {
@@ -152,6 +166,12 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
             resumeBlocker = null;
             nextOwnerAction = "None — automatic acquisition may dispatch within capacity.";
         }
+
+        var effectiveCap = safetyPaused || ownerPaused
+            ? 0
+            : recoveryActive
+                ? Math.Min(Math.Max(0, state.DailyLimit), recoveryCap!.Value)
+                : Math.Max(0, state.DailyLimit);
 
         return new AcqDeliverabilitySnapshot(
             Campaign: campaign,
@@ -182,8 +202,13 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
             EarliestPotentialRecoveryAt: earliestRecoveryAt,
             NextOwnerAction: nextOwnerAction,
             ReadyInventory: ready,
-            EffectiveDispatchCapacity: safetyPaused ? 0 : Math.Max(0, state.DailyLimit),
-            ControlledRecoveryEligible: controlledRecoveryEligible);
+            EffectiveDispatchCapacity: effectiveCap,
+            ControlledRecoveryEligible: controlledRecoveryEligible,
+            ControlledRecoveryActive: recoveryActive,
+            ControlledRecoveryStep: recoveryActive ? recovery!.Step : null,
+            ControlledRecoveryDailyCap: recoveryCap,
+            ControlledRecoveryAuthorizedAt: recoveryActive ? recovery!.AuthorizedAt : null,
+            ControlledRecoveryStepStartedAt: recoveryActive ? recovery!.StepStartedAt : null);
     }
 
     public async Task<AcqDeliverabilitySnapshot> EvaluateDeliverabilityAsync(
@@ -196,6 +221,7 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         var health = OutreachPolicy.HealthFromProspects(all, now);
         var lifetime = OutreachPolicy.HealthFromProspectsLifetime(all);
         var earliest = OutreachPolicy.EarliestPotentialRecoveryUtc(all, now);
+        var recovery = await _store.GetControlledRecoveryAsync(campaign, cancellationToken);
         var cfg = await ResolveCampaignConfigAsync(campaign, cancellationToken);
         var ready = all.Count(p =>
             string.Equals(p.Campaign, campaign, StringComparison.OrdinalIgnoreCase)
@@ -206,9 +232,54 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
             && MatchesCampaignAudience(p, cfg)
             && SendLaneFor(p, now, state, all) == "needs_approval");
         var pauseStarted = await _store.GetPauseStartedAtAsync(campaign, cancellationToken);
-        var snap = BuildDeliverabilitySnapshot(campaign, health, lifetime, state, pauseStarted, ready, needs, earliest);
+        var snap = BuildDeliverabilitySnapshot(campaign, health, lifetime, state, pauseStarted, ready, needs, earliest, recovery);
         await _store.SaveDeliverabilitySnapshotAsync(campaign, snap, cancellationToken);
         return snap;
+    }
+
+    public async Task<(AcqDeliverabilitySnapshot Snapshot, bool Authorized, string? Error)> TryAuthorizeControlledRecoveryAsync(
+        string campaign,
+        string adminEmail,
+        CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var snap = await EvaluateDeliverabilityAsync(campaign, cancellationToken);
+        if (snap.Unhealthy)
+        {
+            await _store.SaveAdminActionAsync(
+                campaign,
+                "controlled_recovery_denied",
+                adminEmail,
+                System.Text.Json.JsonSerializer.Serialize(snap, AcqJson.Options),
+                cancellationToken);
+            return (snap, false, snap.ResumeBlocker ?? "Rolling 30d deliverability rates are unhealthy; controlled recovery denied.");
+        }
+
+        // Clear obsolete campaign-level pause latch and ramp block; never alter recipient suppressions.
+        var state = await LoadStateAsync(campaign, cancellationToken);
+        await _store.SaveCampaignFlagsAsync(campaign, true, false, cancellationToken);
+        var ramp = await _store.GetRampAsync(campaign, cancellationToken);
+        if (OutreachPolicy.IsDeliverabilitySafetyReason(ramp.BlockReason))
+        {
+            await _store.SaveRampAsync(campaign, ramp with { BlockReason = null }, cancellationToken);
+        }
+
+        var recovery = new AcqControlledRecoveryState(
+            Active: true,
+            Step: 1,
+            AuthorizedAt: now,
+            AuthorizedBy: string.IsNullOrWhiteSpace(adminEmail) ? "owner" : adminEmail.Trim(),
+            StepStartedAt: now);
+        await _store.SaveControlledRecoveryAsync(campaign, recovery, cancellationToken);
+        await _store.SaveAdminActionAsync(
+            campaign,
+            "controlled_recovery_authorized",
+            recovery.AuthorizedBy,
+            System.Text.Json.JsonSerializer.Serialize(recovery, AcqJson.Options),
+            cancellationToken);
+
+        var after = await EvaluateDeliverabilityAsync(campaign, cancellationToken);
+        return (after, true, null);
     }
 
     public async Task<(AcqDeliverabilitySnapshot Snapshot, bool Resumed, string? Error)> TryResumeDeliverabilityAsync(
@@ -1417,6 +1488,47 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
                     ? "health_stop:complaint_pause_latched"
                     : $"health_stop:{state.RampBlockReason}");
         }
+
+        // Controlled recovery: monitor individual adverse events even below MinSendsForRate,
+        // enforce conservative 2 -> 5 -> 10/day caps, and progress only after >=72h + confirmed delivery.
+        var recovery = await _store.GetControlledRecoveryAsync(campaign, cancellationToken);
+        if (!deliverabilityPaused && recovery is { Active: true })
+        {
+            var (nextRecovery, exitedToNormal, stoppedBy) = OutreachPolicy.EvaluateControlledRecovery(
+                recovery, all, health, DateTimeOffset.UtcNow);
+            if (stoppedBy is not null)
+            {
+                await _store.SaveControlledRecoveryAsync(campaign, nextRecovery, cancellationToken);
+                await _store.SaveCampaignFlagsAsync(campaign, state.MarketingSendingEnabled, true, cancellationToken);
+                await _store.SaveRampAsync(campaign, new AcqRampPersist(state.RampStage, 0, runYmd, stoppedBy), cancellationToken);
+                deliverabilityPaused = true;
+                remaining = 0;
+                dailyCapacityRemaining = 0;
+                reasons.Add($"health_stop:{stoppedBy}");
+                state = await LoadStateAsync(campaign, cancellationToken);
+            }
+            else
+            {
+                if (exitedToNormal || nextRecovery != recovery)
+                    await _store.SaveControlledRecoveryAsync(campaign, nextRecovery, cancellationToken);
+                if (nextRecovery.Active)
+                {
+                    var recoveryCap = OutreachPolicy.ControlledRecoveryDailyCap(nextRecovery.Step);
+                    var recoveryRemaining = Math.Max(0, recoveryCap - sentToday);
+                    remaining = Math.Min(remaining, recoveryRemaining);
+                    dailyCapacityRemaining = Math.Min(dailyCapacityRemaining, recoveryRemaining);
+                    if (remaining == 0)
+                    {
+                        await PersistDeliverabilitySnapshotAsync(campaign, health, state, cancellationToken);
+                        return new AcqWeekdaySendResult(
+                            true, 0, 0, 0, ["recovery_daily_cap_reached"],
+                            state.DailyLimit, cohortRunId, null, 0, 0, null,
+                            dryRunOverride ?? false, 0, 0, 0, 0,
+                            null, campaign, false, "RECOVERY_DAILY_CAP_REACHED");
+                    }
+                }
+            }
+        }
         await PersistDeliverabilitySnapshotAsync(campaign, health, state, cancellationToken);
 
         var cfg = await ResolveCampaignConfigAsync(campaign, cancellationToken);
@@ -2225,7 +2337,29 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
                 DeliverabilityEventAt = p.DeliverabilityEventAt ?? eventAt,
                 UpdatedAt = eventAt
             }, cancellationToken);
+            await HaltControlledRecoveryOnAdverseEventAsync(p.Campaign, "unsubscribe_rate", eventAt, cancellationToken);
         }
+    }
+
+    internal async Task HaltControlledRecoveryOnAdverseEventAsync(
+        string campaign,
+        string reason,
+        DateTimeOffset eventAt,
+        CancellationToken cancellationToken)
+    {
+        var recovery = await _store.GetControlledRecoveryAsync(campaign, cancellationToken);
+        if (recovery is not { Active: true } || eventAt < recovery.AuthorizedAt) return;
+        await _store.SaveControlledRecoveryAsync(
+            campaign,
+            recovery with { Active = false, StopReason = reason, StoppedAt = eventAt },
+            cancellationToken);
+        var flags = await _store.GetCampaignFlagsAsync(campaign, cancellationToken);
+        await _store.SaveCampaignFlagsAsync(campaign, flags.SendingEnabled, true, cancellationToken);
+        var ramp = await _store.GetRampAsync(campaign, cancellationToken);
+        await _store.SaveRampAsync(
+            campaign,
+            ramp with { BlockReason = reason, LastSendYmdEt = CreatorAcquisitionScoring.EasternDate(eventAt).ToString("yyyy-MM-dd") },
+            cancellationToken);
     }
 
     public async Task<AcqProspectRecord?> RecordInboundAsync(string email, string subject, string preview, string? messageId, string? inReplyTo, CancellationToken cancellationToken)
@@ -2375,6 +2509,10 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
                 : p.DeliverabilityEventAt,
             UpdatedAt = eventAt
         }, cancellationToken);
+        if (normalizedType == "bounce")
+            await HaltControlledRecoveryOnAdverseEventAsync(p.Campaign, "bounce_rate", eventAt, cancellationToken);
+        else if (normalizedType == "complaint")
+            await HaltControlledRecoveryOnAdverseEventAsync(p.Campaign, "complaint_rate", eventAt, cancellationToken);
     }
 
     public async Task RecordFunnelAsync(string token, string eventName, CancellationToken cancellationToken)

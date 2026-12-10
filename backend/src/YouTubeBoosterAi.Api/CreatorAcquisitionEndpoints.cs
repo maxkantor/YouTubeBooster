@@ -666,10 +666,15 @@ public static class CreatorAcquisitionEndpoints
             var deliveryHealth = OutreachPolicy.HealthFromProspects(rows, now);
             var lifetimeHealth = OutreachPolicy.HealthFromProspectsLifetime(rows);
             var earliestRecovery = OutreachPolicy.EarliestPotentialRecoveryUtc(rows, now);
+            var recovery = await acq.Store.GetControlledRecoveryAsync(campaign, cancellationToken);
             var pauseStartedAt = await acq.Store.GetPauseStartedAtAsync(campaign, cancellationToken);
             var deliverability = CreatorAcquisitionService.BuildDeliverabilitySnapshot(
-                campaign, deliveryHealth, lifetimeHealth, state, pauseStartedAt, readyLane, needsLane, earliestRecovery);
+                campaign, deliveryHealth, lifetimeHealth, state, pauseStartedAt, readyLane, needsLane, earliestRecovery, recovery);
             await acq.Store.SaveDeliverabilitySnapshotAsync(campaign, deliverability, cancellationToken);
+            if (deliverability.ControlledRecoveryActive && deliverability.ControlledRecoveryDailyCap is int recCap)
+            {
+                dailyRemaining = Math.Min(dailyRemaining, Math.Max(0, recCap - sentToday));
+            }
 
             string? autoPauseReason = null;
             if (state.ComplaintPause || OutreachPolicy.IsDeliverabilitySafetyReason(state.RampBlockReason))
@@ -1321,6 +1326,22 @@ public static class CreatorAcquisitionEndpoints
             if (!resumed)
                 return Results.BadRequest(new { error = error ?? "Resume denied.", deliverability = snap });
             return Results.Ok(new { resumed = true, deliverability = snap });
+        });
+
+        admin.MapPost("/deliverability/controlled-recovery", async (
+            HttpContext http,
+            [FromBody] AcqDeliverabilityResumeRequest? request,
+            ICreatorAcquisitionService acq,
+            CancellationToken cancellationToken) =>
+        {
+            var adminUser = (AdminSessionRecord)http.Items["authenticatedAdmin"]!;
+            var id = string.IsNullOrWhiteSpace(request?.Campaign)
+                ? CreatorAcquisitionCampaigns.Cook001
+                : request!.Campaign!.Trim();
+            var (snap, authorized, error) = await acq.TryAuthorizeControlledRecoveryAsync(id, adminUser.Email, cancellationToken);
+            if (!authorized)
+                return Results.BadRequest(new { error = error ?? "Controlled recovery denied.", deliverability = snap });
+            return Results.Ok(new { authorized = true, deliverability = snap });
         });
 
         admin.MapPost("/campaign-flags", async (
@@ -2042,6 +2063,10 @@ public interface ICreatorAcquisitionService
     Task<AcqCampaignState> LoadStateAsync(string campaign, CancellationToken cancellationToken);
     Task<AcqDeliverabilitySnapshot> EvaluateDeliverabilityAsync(string campaign, CancellationToken cancellationToken);
     Task<(AcqDeliverabilitySnapshot Snapshot, bool Resumed, string? Error)> TryResumeDeliverabilityAsync(
+        string campaign,
+        string adminEmail,
+        CancellationToken cancellationToken);
+    Task<(AcqDeliverabilitySnapshot Snapshot, bool Authorized, string? Error)> TryAuthorizeControlledRecoveryAsync(
         string campaign,
         string adminEmail,
         CancellationToken cancellationToken);

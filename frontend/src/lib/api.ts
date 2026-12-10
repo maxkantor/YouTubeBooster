@@ -889,5 +889,15 @@ export const adminApi = {
       method: 'POST',
       body: JSON.stringify({ campaign })
     });
+  },
+  async acqDeliverabilityControlledRecovery(campaign = 'COOK-001'): Promise<{
+    authorized: boolean;
+    deliverability: AcqDeliverabilitySnapshot;
+    error?: string;
+  }> {
+    return fetchJson('/api/admin/crm/acquisition/deliverability/controlled-recovery', {
+      method: 'POST',
+      body: JSON.stringify({ campaign })
+    });
   }
 };

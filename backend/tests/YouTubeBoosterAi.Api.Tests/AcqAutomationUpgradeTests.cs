@@ -678,6 +678,112 @@ public class AcqAutomationUpgradeTests
     }
 
     [Fact]
+    public async Task ControlledRecovery_AuthorizesClearsObsoleteLatch_CapsAtTwoPerDay_AndStopsOnNewAdverse()
+    {
+        var store = new InMemoryCreatorAcquisitionStore();
+        var (svc, ses) = CreateSendingService(store);
+        await svc.EnsureCook001PersistedAsync(CancellationToken.None);
+
+        // Historical aged-out unsub (permanently suppressed, outside 30d window).
+        await store.UpsertProspectAsync(
+            ReadyToSend("hist-unsub", "hist-unsub@channel.test", "UChistunsub") with
+            {
+                OutreachStatus = "unsubscribed",
+                LastContactedAt = DateTimeOffset.UtcNow.AddDays(-60),
+                SuppressionStatus = "unsubscribed",
+                DeliverabilityEventAt = DateTimeOffset.UtcNow.AddDays(-45),
+                UpdatedAt = DateTimeOffset.UtcNow.AddDays(-45),
+                ApprovalId = null
+            },
+            CancellationToken.None);
+        // 4 ready prospects; recovery step 1 must cap sends at 2/day.
+        for (var i = 0; i < 4; i++)
+        {
+            await store.UpsertProspectAsync(
+                ReadyToSend($"rec-ready-{i}", $"rec{i}@channel.test", $"UCrec{i}"),
+                CancellationToken.None);
+        }
+        await store.SaveCampaignFlagsAsync(CreatorAcquisitionCampaigns.Cook001, true, true, CancellationToken.None);
+        await store.SaveRampAsync(
+            CreatorAcquisitionCampaigns.Cook001,
+            new AcqRampPersist(10, 0, "2026-12-07", "unsubscribe_rate"),
+            CancellationToken.None);
+
+        var (snap, authorized, err) = await svc.TryAuthorizeControlledRecoveryAsync(
+            CreatorAcquisitionCampaigns.Cook001, "owner@test", CancellationToken.None);
+        Assert.True(authorized, err);
+        Assert.Null(err);
+        Assert.True(snap.ControlledRecoveryActive);
+        Assert.Equal(1, snap.ControlledRecoveryStep);
+        Assert.Equal(2, snap.ControlledRecoveryDailyCap);
+        Assert.Equal(2, snap.EffectiveDispatchCapacity);
+        Assert.Equal(AcqAcquisitionStatuses.ControlledRecovery, snap.AcquisitionStatus);
+        // Permanent suppression preserved.
+        var hist = await store.GetProspectAsync("hist-unsub", CancellationToken.None);
+        Assert.Equal("unsubscribed", hist!.SuppressionStatus);
+
+        // First controlled run sends at most 2.
+        var run1 = await svc.RunWeekdaySendAsync(CreatorAcquisitionCampaigns.Cook001, CancellationToken.None, false);
+        Assert.Equal(2, run1.Sent);
+        Assert.Equal(2, ses.SendRawCalls);
+
+        // Second run same day hits recovery daily cap (0 additional sends).
+        var run2 = await svc.RunWeekdaySendAsync(CreatorAcquisitionCampaigns.Cook001, CancellationToken.None, false);
+        Assert.Equal(0, run2.Sent);
+        Assert.Equal("RECOVERY_DAILY_CAP_REACHED", run2.StopReason);
+        Assert.Equal(2, ses.SendRawCalls);
+
+        // Any new unsubscribe during recovery immediately halts ramp and re-latches ComplaintPause.
+        await svc.UnsubscribeAsync("rec0@channel.test", CancellationToken.None);
+        var recAfter = await store.GetControlledRecoveryAsync(CreatorAcquisitionCampaigns.Cook001, CancellationToken.None);
+        Assert.False(recAfter!.Active);
+        var flagsAfter = await store.GetCampaignFlagsAsync(CreatorAcquisitionCampaigns.Cook001, CancellationToken.None);
+        Assert.True(flagsAfter.ComplaintPause);
+    }
+
+    [Fact]
+    public void ControlledRecovery_Requires72hAndConfirmedDeliveryToAdvance()
+    {
+        var start = DateTimeOffset.Parse("2026-12-10T12:00:00Z");
+        var rec = new AcqControlledRecoveryState(true, 1, start, "owner", start);
+        var rolling = OutreachPolicy.HealthFromCounts(2, 0, 0, 0);
+
+        // Sent-only (no delivery confirmation) after 80h must NOT advance.
+        var sentOnly = new[]
+        {
+            ReadyToSend("p1", "p1@channel.test", "UCp1") with
+            {
+                OutreachStatus = "sent",
+                LastContactedAt = start.AddHours(1),
+                SuppressionStatus = "none"
+            }
+        };
+        var (stay, exited1, stopped1) = OutreachPolicy.EvaluateControlledRecovery(rec, sentOnly, rolling, start.AddHours(80));
+        Assert.Equal(1, stay.Step);
+        Assert.False(exited1);
+        Assert.Null(stopped1);
+
+        // Confirmed delivery before 72h must NOT advance yet.
+        var delivered = new[] { sentOnly[0] with { OutreachStatus = "delivered" } };
+        var (tooEarly, _, _) = OutreachPolicy.EvaluateControlledRecovery(rec, delivered, rolling, start.AddHours(71));
+        Assert.Equal(1, tooEarly.Step);
+
+        // Confirmed delivery at >=72h advances step 1 -> 2 (max 5/day).
+        var (step2, exited2, stopped2) = OutreachPolicy.EvaluateControlledRecovery(rec, delivered, rolling, start.AddHours(72));
+        Assert.Equal(2, step2.Step);
+        Assert.Equal(5, OutreachPolicy.ControlledRecoveryDailyCap(step2.Step));
+        Assert.False(exited2);
+        Assert.Null(stopped2);
+    }
+
+    [Fact]
+    public void ClassifyHealthStop_DoesNotLabelHistoricalLatchAsSpamComplaint()
+    {
+        Assert.Equal("SAFETY_PAUSED", OutreachPolicy.NormalizeSkipReason("health_stop:complaint_pause_latched"));
+        Assert.Equal("SAFETY_PAUSED_COMPLAINT", OutreachPolicy.NormalizeSkipReason("health_stop:complaint_rate"));
+    }
+
+    [Fact]
     public async Task LatchedComplaintPause_BlocksDispatch_WhenRollingSampleInsufficient()
     {
         var store = new InMemoryCreatorAcquisitionStore();

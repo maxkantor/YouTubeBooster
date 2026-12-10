@@ -354,9 +354,13 @@ export function AcquisitionCampaignsPage() {
                 </strong>
               </div>
               <div>
-                <span>Controlled recovery eligible</span>
+                <span>Controlled recovery</span>
                 <strong>
-                  {summary.deliverability.controlledRecoveryEligible ? 'Yes (owner auth required)' : 'No'}
+                  {summary.deliverability.controlledRecoveryActive
+                    ? `Active — Step ${summary.deliverability.controlledRecoveryStep ?? 1} (max ${summary.deliverability.controlledRecoveryDailyCap ?? 2}/day)`
+                    : summary.deliverability.controlledRecoveryEligible
+                      ? 'Eligible (owner auth required)'
+                      : 'Inactive'}
                 </strong>
               </div>
             </div>
@@ -402,6 +406,34 @@ export function AcquisitionCampaignsPage() {
               >
                 Owner-authorized resume (revalidate health)
               </button>
+              {summary.deliverability.controlledRecoveryEligible && (
+                <button
+                  type="button"
+                  className="ops-btn ops-btn-primary"
+                  disabled={busy}
+                  onClick={() => {
+                    void (async () => {
+                      setBusy(true);
+                      setError('');
+                      try {
+                        const res = await adminApi.acqDeliverabilityControlledRecovery('COOK-001');
+                        setNote(
+                          res.authorized
+                            ? `Controlled recovery authorized (max ${res.deliverability.controlledRecoveryDailyCap ?? 2}/day).`
+                            : `Controlled recovery denied: ${res.error || 'not eligible'}`
+                        );
+                        await load();
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : 'Controlled recovery failed');
+                      } finally {
+                        setBusy(false);
+                      }
+                    })();
+                  }}
+                >
+                  Authorize controlled recovery (2 → 5 → 10/day)
+                </button>
+              )}
             </div>
           </section>
         )}
