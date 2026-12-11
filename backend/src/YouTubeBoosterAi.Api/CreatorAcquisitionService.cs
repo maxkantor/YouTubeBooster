@@ -256,6 +256,8 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         }
 
         // Clear obsolete campaign-level pause latch and ramp block; never alter recipient suppressions.
+        var all = await _store.ListProspectsAsync(cancellationToken);
+        var baselineAdverse = OutreachPolicy.CaptureBaselineAdverseStatuses(all);
         var state = await LoadStateAsync(campaign, cancellationToken);
         await _store.SaveCampaignFlagsAsync(campaign, true, false, cancellationToken);
         var ramp = await _store.GetRampAsync(campaign, cancellationToken);
@@ -269,7 +271,8 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
             Step: 1,
             AuthorizedAt: now,
             AuthorizedBy: string.IsNullOrWhiteSpace(adminEmail) ? "owner" : adminEmail.Trim(),
-            StepStartedAt: now);
+            StepStartedAt: now,
+            BaselineAdverseStatuses: baselineAdverse);
         await _store.SaveControlledRecoveryAsync(campaign, recovery, cancellationToken);
         await _store.SaveAdminActionAsync(
             campaign,
@@ -491,6 +494,11 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         }
         var dup = await _store.FindDuplicateAsync(resolvedChannelId, inputUrl ?? url, string.IsNullOrWhiteSpace(inputHandle) ? handle : inputHandle, null, cancellationToken)
                   ?? await _store.FindDuplicateAsync(resolvedChannelId, url, handle, email, cancellationToken);
+        // Never mutate, re-draft, or bump UpdatedAt on an already adversely suppressed prospect
+        // (bounced / complained / unsubscribed). Doing so destroys historical attribution and
+        // falsely makes historical bounces appear as brand-new recovery-period events.
+        if (dup is not null && OutreachPolicy.IsAdverseSuppression((dup.SuppressionStatus ?? "none").Trim().ToLowerInvariant()))
+            return dup;
         var now = DateTimeOffset.UtcNow;
         var contactAttempts = dup?.ContactResearchAttempts ?? 0;
         var contactStatus = dup?.ContactResearchStatus;
@@ -756,7 +764,9 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
                     : $"https://i.ytimg.com/vi/{exampleVideo.VideoId}/hqdefault.jpg"),
             AnalysisTimestamp: placeholder ? dup?.AnalysisTimestamp : now,
             AnalysisVersion: opportunity?.AnalysisVersion ?? dup?.AnalysisVersion,
-            AuditGeneratedAt: dup?.AuditGeneratedAt
+            AuditGeneratedAt: dup?.AuditGeneratedAt,
+            FirstClickedAt: dup?.FirstClickedAt,
+            DeliverabilityEventAt: dup?.DeliverabilityEventAt
         );
 
         if (dup is not null && (dup.LastContactedAt is not null || !string.Equals(dup.SuppressionStatus, "none", StringComparison.OrdinalIgnoreCase)))
@@ -768,7 +778,9 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
                 OutreachStatus = dup.OutreachStatus,
                 TicketId = dup.TicketId,
                 FollowUpStep = dup.FollowUpStep,
-                NextFollowUpAt = dup.NextFollowUpAt
+                NextFollowUpAt = dup.NextFollowUpAt,
+                FirstClickedAt = dup.FirstClickedAt,
+                DeliverabilityEventAt = dup.DeliverabilityEventAt
             };
         }
 
@@ -2329,15 +2341,17 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         foreach (var p in all.Where(x => string.Equals(AcqSendGuard.NormalizeEmail(x.PublicBusinessEmail), normalized, StringComparison.Ordinal)))
         {
             var eventAt = DateTimeOffset.UtcNow;
+            var wasAlreadyUnsub = string.Equals(p.SuppressionStatus, "unsubscribed", StringComparison.OrdinalIgnoreCase);
             await _store.UpsertProspectAsync(p with
             {
                 OutreachStatus = "unsubscribed",
                 SuppressionStatus = "unsubscribed",
                 NextFollowUpAt = null,
                 DeliverabilityEventAt = p.DeliverabilityEventAt ?? eventAt,
-                UpdatedAt = eventAt
+                UpdatedAt = wasAlreadyUnsub ? p.UpdatedAt : eventAt
             }, cancellationToken);
-            await HaltControlledRecoveryOnAdverseEventAsync(p.Campaign, "unsubscribe_rate", eventAt, cancellationToken);
+            if (!wasAlreadyUnsub)
+                await HaltControlledRecoveryOnAdverseEventAsync(p.Campaign, "unsubscribe_rate", eventAt, cancellationToken);
         }
     }
 
@@ -2345,20 +2359,24 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         string campaign,
         string reason,
         DateTimeOffset eventAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowDelayedWithinWindow = false)
     {
         var recovery = await _store.GetControlledRecoveryAsync(campaign, cancellationToken);
-        if (recovery is not { Active: true } || eventAt < recovery.AuthorizedAt) return;
+        if (recovery is not { Active: true }) return;
+        var now = DateTimeOffset.UtcNow;
+        var inWindow = allowDelayedWithinWindow && eventAt >= now.AddDays(-OutreachPolicy.EnforcementWindowDays);
+        if (eventAt < recovery.AuthorizedAt && !inWindow) return;
         await _store.SaveControlledRecoveryAsync(
             campaign,
-            recovery with { Active = false, StopReason = reason, StoppedAt = eventAt },
+            recovery with { Active = false, StopReason = reason, StoppedAt = now },
             cancellationToken);
         var flags = await _store.GetCampaignFlagsAsync(campaign, cancellationToken);
         await _store.SaveCampaignFlagsAsync(campaign, flags.SendingEnabled, true, cancellationToken);
         var ramp = await _store.GetRampAsync(campaign, cancellationToken);
         await _store.SaveRampAsync(
             campaign,
-            ramp with { BlockReason = reason, LastSendYmdEt = CreatorAcquisitionScoring.EasternDate(eventAt).ToString("yyyy-MM-dd") },
+            ramp with { BlockReason = reason, LastSendYmdEt = CreatorAcquisitionScoring.EasternDate(now).ToString("yyyy-MM-dd") },
             cancellationToken);
     }
 
@@ -2427,7 +2445,8 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         string? sesMessageId,
         string? destinationEmail,
         string eventType,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DateTimeOffset? sesEventAt = null)
     {
         AcqProspectRecord? p = null;
         if (!string.IsNullOrWhiteSpace(prospectId))
@@ -2439,7 +2458,7 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         if (p is null && EmailAddressHelpers.LooksLikeEmail(destinationEmail))
             p = await _store.GetByEmailAsync(destinationEmail!.Trim(), cancellationToken);
         if (p is null) return false;
-        await ApplySesEventToProspectAsync(p, eventType, sesMessageId, cancellationToken);
+        await ApplySesEventToProspectAsync(p, eventType, sesMessageId, cancellationToken, sesEventAt);
         return true;
     }
 
@@ -2447,13 +2466,14 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         AcqProspectRecord p,
         string eventType,
         CancellationToken cancellationToken) =>
-        await ApplySesEventToProspectAsync(p, eventType, sesMessageId: null, cancellationToken);
+        await ApplySesEventToProspectAsync(p, eventType, sesMessageId: null, cancellationToken, sesEventAt: null);
 
     private async Task ApplySesEventToProspectAsync(
         AcqProspectRecord p,
         string eventType,
         string? sesMessageId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DateTimeOffset? sesEventAt = null)
     {
         var normalizedType = eventType.ToLowerInvariant();
         // Idempotent dedupe for duplicate SNS deliveries of the same SES event.
@@ -2468,6 +2488,7 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
             }
         }
 
+        var priorSuppression = (p.SuppressionStatus ?? "none").Trim().ToLowerInvariant();
         var nextStatus = normalizedType switch
         {
             "delivery" => AdvanceOutreachStatus(p.OutreachStatus, "delivered"),
@@ -2494,8 +2515,13 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         var keepMessageId = string.IsNullOrWhiteSpace(p.LastSesMessageId) && !string.IsNullOrWhiteSpace(mid)
             ? mid
             : p.LastSesMessageId;
-        var eventAt = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
+        var effectiveEventAt = sesEventAt ?? now;
         var stampAdverse = normalizedType is "bounce" or "complaint";
+        var wasAlreadySameOrWorse = stampAdverse
+            && OutreachPolicy.IsAdverseSuppression(priorSuppression)
+            && string.Equals(OutreachPolicy.WorseSuppression(priorSuppression, suppression), priorSuppression, StringComparison.Ordinal);
+
         await _store.UpsertProspectAsync(p with
         {
             OutreachStatus = nextStatus,
@@ -2505,14 +2531,23 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
                 ? null
                 : p.NextFollowUpAt,
             DeliverabilityEventAt = stampAdverse
-                ? (p.DeliverabilityEventAt ?? eventAt)
+                ? (p.DeliverabilityEventAt ?? effectiveEventAt)
                 : p.DeliverabilityEventAt,
-            UpdatedAt = eventAt
+            UpdatedAt = wasAlreadySameOrWorse ? p.UpdatedAt : now
         }, cancellationToken);
-        if (normalizedType == "bounce")
-            await HaltControlledRecoveryOnAdverseEventAsync(p.Campaign, "bounce_rate", eventAt, cancellationToken);
-        else if (normalizedType == "complaint")
-            await HaltControlledRecoveryOnAdverseEventAsync(p.Campaign, "complaint_rate", eventAt, cancellationToken);
+
+        if (normalizedType == "complaint")
+        {
+            if (!wasAlreadySameOrWorse)
+                await HaltControlledRecoveryOnAdverseEventAsync(p.Campaign, "complaint_rate", effectiveEventAt, cancellationToken, allowDelayedWithinWindow: true);
+        }
+        else if (normalizedType == "bounce")
+        {
+            // Genuine new bounce OR newly discovered delayed bounce within the rolling window halts recovery.
+            // Duplicate / historical replay of an already-bounced recipient does NOT re-halt recovery.
+            if (!wasAlreadySameOrWorse)
+                await HaltControlledRecoveryOnAdverseEventAsync(p.Campaign, "bounce_rate", effectiveEventAt, cancellationToken, allowDelayedWithinWindow: true);
+        }
     }
 
     public async Task RecordFunnelAsync(string token, string eventName, CancellationToken cancellationToken)
@@ -4244,6 +4279,7 @@ public sealed partial class CreatorAcquisitionService : ICreatorAcquisitionServi
         var targets = all
             .Where(p => !p.PreviewPlaceholder)
             .Where(p => p.LastContactedAt is null)
+            .Where(p => string.Equals(p.SuppressionStatus ?? "none", "none", StringComparison.OrdinalIgnoreCase))
             .Where(p => !CreatorAcquisitionScoring.IsVerifiedPublicEmail(p)
                         || string.IsNullOrWhiteSpace(p.ScoreBreakdownJson)
                         || p.PriorityScore <= 0)

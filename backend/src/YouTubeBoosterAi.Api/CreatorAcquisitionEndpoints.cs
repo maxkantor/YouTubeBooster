@@ -225,8 +225,27 @@ public static class CreatorAcquisitionEndpoints
             // "send" is SES accepted — do not overwrite CRM status from it.
             if (normalized is "send" or "click") return 0;
 
+            DateTimeOffset? sesEventAt = null;
+            static DateTimeOffset? TryReadTimestamp(System.Text.Json.JsonElement parent, string objName, string propName)
+            {
+                if (parent.TryGetProperty(objName, out var sub)
+                    && sub.ValueKind == System.Text.Json.JsonValueKind.Object
+                    && sub.TryGetProperty(propName, out var tsEl)
+                    && tsEl.ValueKind == System.Text.Json.JsonValueKind.String
+                    && DateTimeOffset.TryParse(tsEl.GetString(), out var parsed))
+                    return parsed;
+                return null;
+            }
+            sesEventAt = normalized switch
+            {
+                "bounce" => TryReadTimestamp(root, "bounce", "timestamp"),
+                "complaint" => TryReadTimestamp(root, "complaint", "timestamp"),
+                "delivery" => TryReadTimestamp(root, "delivery", "timestamp"),
+                _ => null
+            } ?? TryReadTimestamp(root, "mail", "timestamp");
+
             var applied = await acq.ApplySesEventResolvedAsync(
-                prospectId, oid, messageId, destinationEmail, normalized, cancellationToken);
+                prospectId, oid, messageId, destinationEmail, normalized, cancellationToken, sesEventAt);
             return applied ? 1 : 0;
         }
 
@@ -668,6 +687,8 @@ public static class CreatorAcquisitionEndpoints
             var earliestRecovery = OutreachPolicy.EarliestPotentialRecoveryUtc(rows, now);
             var recovery = await acq.Store.GetControlledRecoveryAsync(campaign, cancellationToken);
             var pauseStartedAt = await acq.Store.GetPauseStartedAtAsync(campaign, cancellationToken);
+            var sesLedger = await acq.Store.GetSesLedgerCountsAsync(cancellationToken);
+            var messageCounters = OutreachPolicy.ComputeMessageCounters(rows, sesLedger);
             var deliverability = CreatorAcquisitionService.BuildDeliverabilitySnapshot(
                 campaign, deliveryHealth, lifetimeHealth, state, pauseStartedAt, readyLane, needsLane, earliestRecovery, recovery);
             await acq.Store.SaveDeliverabilitySnapshotAsync(campaign, deliverability, cancellationToken);
@@ -679,17 +700,27 @@ public static class CreatorAcquisitionEndpoints
             string? autoPauseReason = null;
             if (state.ComplaintPause || OutreachPolicy.IsDeliverabilitySafetyReason(state.RampBlockReason))
             {
-                var ratePct = deliveryHealth.UnsubscribeRate is double u
-                    ? (u * 100).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "%"
-                    : "n/a";
-                autoPauseReason =
-                    $"DELIVERABILITY SAFETY PAUSE ({deliveryHealth.Reason}: {deliveryHealth.Unsubscribes}/{deliveryHealth.Sent} unsub unique = {ratePct})";
+                var trigger = OutreachPolicy.IsDeliverabilitySafetyReason(state.RampBlockReason)
+                    ? state.RampBlockReason!
+                    : (deliveryHealth.Unhealthy ? deliveryHealth.Reason : "complaint_pause_latched");
+                static string FmtRate(double? r) =>
+                    r is double v
+                        ? (v * 100).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "%"
+                        : "n/a";
+                var detail = trigger switch
+                {
+                    "bounce_rate" => $"bounce {deliveryHealth.Bounced}/{deliveryHealth.Sent} unique = {FmtRate(deliveryHealth.BounceRate)}",
+                    "complaint_rate" => $"complaint {deliveryHealth.Complaints}/{deliveryHealth.Sent} unique = {FmtRate(deliveryHealth.ComplaintRate)}",
+                    "unsubscribe_rate" => $"unsub {deliveryHealth.Unsubscribes}/{deliveryHealth.Sent} unique = {FmtRate(deliveryHealth.UnsubscribeRate)}",
+                    _ => $"rolling {deliveryHealth.Sent} contacted (bounce {deliveryHealth.Bounced}, complaint {deliveryHealth.Complaints}, unsub {deliveryHealth.Unsubscribes})"
+                };
+                autoPauseReason = $"DELIVERABILITY SAFETY PAUSE ({trigger}: {detail})";
             }
             else if (!state.MarketingSendingEnabled)
                 autoPauseReason = "CAMPAIGN DISABLED";
             else if (cfg.DryRun)
                 autoPauseReason = "DRY RUN ENABLED";
-            else if (dailyRemaining <= 0)
+            else if (dailyRemaining <= 0 && !deliverability.ControlledRecoveryActive)
                 autoPauseReason = "DAILY LIMIT REACHED";
             else if (sesQuota.Available && sesQuota.Remaining <= 0)
                 autoPauseReason = "SES PROVIDER QUOTA REACHED";
@@ -754,7 +785,9 @@ public static class CreatorAcquisitionEndpoints
                 autoFollowUps = cfg.AutoFollowUps,
                 automaticSending,
                 automaticPauseReason = autoPauseReason,
+                dailyCapReached = dailyRemaining <= 0,
                 deliverability,
+                messageCounters,
                 sesMax24HourSend = sesQuota.Available ? sesQuota.Max24HourSend : (int?)null,
                 sesSentLast24Hours = sesQuota.Available ? sesQuota.SentLast24Hours : (int?)null,
                 sesRemaining = sesQuota.Available ? sesQuota.Remaining : (int?)null,
@@ -2086,7 +2119,8 @@ public interface ICreatorAcquisitionService
         string? sesMessageId,
         string? destinationEmail,
         string eventType,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        DateTimeOffset? sesEventAt = null);
     Task RecordFunnelAsync(string token, string eventName, CancellationToken cancellationToken);
     Task<object?> GetPersonalizedAuditAsync(string token, CancellationToken cancellationToken);
     Task<object> MigrateRescoreAsync(int limit, CancellationToken cancellationToken);

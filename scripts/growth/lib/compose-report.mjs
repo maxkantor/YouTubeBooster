@@ -34,10 +34,19 @@ function typographicNormalize(s) {
     .replace(/[\u2026]/g, '...');
 }
 
+/** True when a deliverability safety pause is active (excludes non-safety daily-cap-reached). */
+export function isDeliverabilitySafetyPaused(dist) {
+  const d = dist || {};
+  const pause = String(d.automaticPauseReason || '').trim();
+  if (!pause) return false;
+  if (/^(DAILY LIMIT REACHED|RECOVERY_DAILY_CAP_REACHED)$/i.test(pause)) return false;
+  return true;
+}
+
 /** True only when automatic sending is permitted — not merely scheduled/configured. */
 export function isAcquisitionRunning(dist) {
   const d = dist || {};
-  return d.automaticSending === true && !d.automaticPauseReason;
+  return d.automaticSending === true && !isDeliverabilitySafetyPaused(d);
 }
 
 function escapeHtml(s) {
@@ -246,8 +255,10 @@ export function formatCrmAcquisitionText(dist) {
   const dailyLimit = Number(pipe.dailyLimit ?? d.dailyLimit ?? d.deliverability?.dailyLimit ?? 100) || 100;
   const remaining = Number(pipe.dailyRemaining ?? d.dailyRemaining ?? Math.max(0, dailyLimit - sentToday));
   const sesRemaining = d.sesRemaining ?? d.sesQuota?.remaining ?? null;
-  const pause = d.automaticPauseReason || '';
+  const pause = isDeliverabilitySafetyPaused(d) ? d.automaticPauseReason : '';
   const automatic = isAcquisitionRunning(d);
+  const recoveryActive = d.controlledRecoveryActive === true && !pause;
+  const recoveryCap = d.controlledRecoveryDailyCap ?? d.effectiveDailyCapacity ?? null;
   const deliveryTracking = d.deliveryTracking || (d.deliveryTelemetryAvailable ? 'TRACKED' : 'NOT_TRACKED');
   const delivered =
     deliveryTracking === 'NOT_TRACKED'
@@ -263,7 +274,17 @@ export function formatCrmAcquisitionText(dist) {
   lines.push('===============================');
   lines.push(`Campaign: ${d.campaign || 'COOK-001'}`);
   lines.push(
-    `Automatic: ${automatic ? 'RUNNING' : pause ? `PAUSED (${pause})` : d.sendingMode === 'automatic' ? 'CONFIGURED (not running)' : 'OFF'}`
+    `Automatic: ${
+      pause
+        ? `PAUSED (${pause})`
+        : recoveryActive
+          ? `CONTROLLED_RECOVERY (step ${d.controlledRecoveryStep ?? 1}, max ${recoveryCap ?? 2}/day; configured ceiling ${dailyLimit})`
+          : automatic
+            ? 'RUNNING'
+            : d.sendingMode === 'automatic'
+              ? 'CONFIGURED (not running)'
+              : 'OFF'
+    }`
   );
   lines.push(
     `Owner action: ${automatic && !d.blockingApproval ? 'NONE' : d.requiredOwnerApproval || (pause ? 'Review deliverability pause' : 'see MAX ACTION')}`
@@ -593,6 +614,17 @@ export function normalizeDistribution(input, ctx = {}) {
   if (input?.checkoutStarts == null && ctx.m7?.checkout_starts) {
     d.checkoutStarts = `${cell(ctx.m7.checkout_starts)} checkout_started events (7d window; not this-run attribution unless UTM)`;
   }
+  const siteWideCheckouts7d = (() => {
+    const v = ctx.m7?.checkout_starts?.value ?? ctx.m7?.checkout_starts ?? ctx.m7?.checkout_started?.value ?? ctx.m7?.checkout_started;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  })();
+  if (siteWideCheckouts7d != null && typeof d.checkoutStarts === 'string') {
+    d.checkoutStarts = d.checkoutStarts.replace(
+      /\(site-wide 7d GA4:\s*\d+\)/i,
+      `(site-wide 7d GA4: ${siteWideCheckouts7d})`
+    );
+  }
   const siteWideAudits7d = (() => {
     const v = ctx.m7?.audit_starts?.value ?? ctx.m7?.audit_starts ?? ctx.m7?.audit_started?.value ?? ctx.m7?.audit_started;
     const n = Number(v);
@@ -601,6 +633,11 @@ export function normalizeDistribution(input, ctx = {}) {
   if (siteWideAudits7d != null) d._siteWideAuditStarts7d = siteWideAudits7d;
   if (input?.activations == null && siteWideAudits7d != null) {
     d.activations = `${siteWideAudits7d} site-wide GA4 audit_started (7d; not COOK-001 attributed)`;
+  } else if (siteWideAudits7d != null && typeof d.activations === 'string') {
+    d.activations = d.activations.replace(
+      /\(site-wide 7d GA4(?:\s+audit_starts)?:\s*\d+\)/i,
+      `(site-wide 7d GA4 audit_starts: ${siteWideAudits7d})`
+    );
   }
   d.executed = d.executed === true;
   // Hard rule: zero SES accepts cannot claim distribution executed.
@@ -621,28 +658,37 @@ export function normalizeDistribution(input, ctx = {}) {
   d.needsApproval = Number(input?.needsApproval ?? d.crmBoard?.needsApproval ?? d.needsApproval ?? 0) || 0;
   d.automaticSending = input?.automaticSending === true;
   d.sendingMode = input?.sendingMode || d.sendingMode || null;
-  d.automaticPauseReason = input?.automaticPauseReason || d.automaticPauseReason || null;
+  d.automaticPauseReason = input?.automaticPauseReason ?? d.automaticPauseReason ?? null;
+  d.controlledRecoveryActive = input?.controlledRecoveryActive === true || d.controlledRecoveryActive === true;
+  d.controlledRecoveryStep = input?.controlledRecoveryStep ?? d.controlledRecoveryStep ?? null;
+  d.controlledRecoveryDailyCap = input?.controlledRecoveryDailyCap ?? d.controlledRecoveryDailyCap ?? null;
+  d.effectiveDailyCapacity = input?.effectiveDailyCapacity ?? d.effectiveDailyCapacity ?? null;
+  d.messageCounters = input?.messageCounters ?? d.messageCounters ?? null;
+  d.deliverabilitySnapshot = input?.deliverabilitySnapshot ?? d.deliverabilitySnapshot ?? null;
   d.sesRemaining = input?.sesRemaining ?? d.sesRemaining ?? null;
   d.deliveryTelemetryAvailable = input?.deliveryTelemetryAvailable ?? d.deliveryTelemetryAvailable ?? false;
   // sendingMode === 'automatic' alone is NOT "RUNNING" — pause / safety hold must win.
   // Scheduler enabled ≠ distribution permitted ≠ distribution executed.
+  const safetyPaused = isDeliverabilitySafetyPaused(d);
   const autoOn = isAcquisitionRunning(d);
   d.crmActionRequired =
     input?.crmActionRequired === true ||
-    Boolean(d.automaticPauseReason) ||
+    safetyPaused ||
     (!autoOn && d.needsApproval > 0);
   if (autoOn) d.crmActionRequired = false;
   d.crmActionMessage =
     input?.crmActionMessage ||
-    (d.automaticPauseReason
+    (safetyPaused
       ? `AUTOMATIC SENDING PAUSED — ${d.automaticPauseReason}`
-      : autoOn
-        ? 'AUTOMATIC ACQUISITION: RUNNING'
-        : d.needsApproval > 0
-          ? `${d.needsApproval} outreach draft${d.needsApproval === 1 ? '' : 's'} waiting for approval.`
-          : d.sendingMode === 'automatic'
-            ? 'AUTOMATIC ACQUISITION: NOT RUNNING (see hold reason / CRM)'
-            : 'No action required.');
+      : d.controlledRecoveryActive && autoOn
+        ? `AUTOMATIC ACQUISITION: CONTROLLED_RECOVERY (step ${d.controlledRecoveryStep ?? 1}, max ${d.controlledRecoveryDailyCap ?? d.effectiveDailyCapacity ?? 2}/day)`
+        : autoOn
+          ? 'AUTOMATIC ACQUISITION: RUNNING'
+          : d.needsApproval > 0
+            ? `${d.needsApproval} outreach draft${d.needsApproval === 1 ? '' : 's'} waiting for approval.`
+            : d.sendingMode === 'automatic'
+              ? 'AUTOMATIC ACQUISITION: NOT RUNNING (see hold reason / CRM)'
+              : 'No action required.');
   d.approvalsUrl =
     input?.approvalsUrl ||
     d.crmBoard?.approvalsUrl ||
@@ -671,7 +717,7 @@ export function normalizeDistribution(input, ctx = {}) {
 
   // Blocking approval is CRM-authoritative only. Agent notes cannot invent it.
   const needsApproval = Number(d.needsApproval ?? d.crmBoard?.needsApproval ?? 0) || 0;
-  const paused = Boolean(d.automaticPauseReason);
+  const paused = isDeliverabilitySafetyPaused(d);
   if (paused) {
     d.blockingApproval = false;
     d.dailyRemaining = 0;
@@ -819,7 +865,15 @@ export function defaultDecisionText({
     '',
     `Production application health: ${health?.ok === false ? 'DEGRADED' : 'OK'}`,
     `Technical automation: ${gates.technicalAutomation || 'HEALTHY'}`,
-    `Acquisition eligibility: ${d.automaticPauseReason ? 'SAFETY_PAUSED' : d.automaticSending ? 'PERMITTED' : 'NOT RUNNING'}`,
+    `Acquisition eligibility: ${
+      isDeliverabilitySafetyPaused(d)
+        ? 'SAFETY_PAUSED'
+        : d.controlledRecoveryActive
+          ? `CONTROLLED_RECOVERY (step ${d.controlledRecoveryStep ?? 1}, max ${d.controlledRecoveryDailyCap ?? d.effectiveDailyCapacity ?? 2}/day)`
+          : d.automaticSending
+            ? 'PERMITTED'
+            : 'NOT RUNNING'
+    }`,
     `Acquisition performance: ${acquisitionHealth}`,
     firstBroken ? `First measurable broken stage: ${firstBroken}` : 'First measurable broken stage: insufficient evidence — COLLECTING',
     Array.isArray(gates.flags) && gates.flags.length ? `Performance flags: ${gates.flags.join(', ')}` : null,
@@ -832,7 +886,7 @@ export function defaultDecisionText({
     `COOK-001 clicks today/7d/lifetime: ${d.clicks?.today ?? '?'}/${d.clicks?.last7Days ?? '?'}/${d.clicks?.lifetime ?? d.outreachFunnel?.clicked ?? '?'}`,
     '',
     `Daily limit (maximum): ${d.deliverability?.dailyLimit ?? c.dailyLimit ?? 10}`,
-    `Effective send capacity: ${d.automaticPauseReason ? 0 : d.dailyRemaining ?? 'see CRM'}`,
+    `Effective send capacity: ${isDeliverabilitySafetyPaused(d) ? 0 : d.controlledRecoveryActive ? `${d.dailyRemaining ?? 0} remaining today (cap ${d.controlledRecoveryDailyCap ?? d.effectiveDailyCapacity ?? 2}/day)` : d.dailyRemaining ?? 'see CRM'}`,
     `Next eligible ramp: ${d.deliverability?.nextRampDecision || `hold; ${c.rampBlockReason || 'sample_too_small'}`}`,
     '',
     `EXP-004 remains ${exp004State}.`
@@ -919,17 +973,19 @@ export function buildSubject({ prefix, et, dist, paidCustomers7d }) {
   const needs = Number(d.needsApproval ?? d.crmBoard?.needsApproval ?? 0) || 0;
   const autoOn = isAcquisitionRunning(d);
   const lead =
-    d.automaticPauseReason
+    isDeliverabilitySafetyPaused(d)
       ? 'Safety paused'
       : !autoOn && needs > 0
         ? `MAX — ACTION REQUIRED (${needs} need approval)`
         : ses > 0 || d.executed
           ? 'Distribution executed'
-          : d.blockingApproval
-            ? 'Blocking approval required'
-            : d.distributionAttempted || (d.prospectsEvaluated || 0) > 0 || (d.sesAttemptedThisRun || 0) > 0
-              ? 'Distribution failed'
-              : 'Distribution not executed';
+          : d.controlledRecoveryActive && autoOn
+            ? `Controlled recovery (step ${d.controlledRecoveryStep ?? 1})`
+            : d.blockingApproval
+              ? 'Blocking approval required'
+              : d.distributionAttempted || (d.prospectsEvaluated || 0) > 0 || (d.sesAttemptedThisRun || 0) > 0
+                ? 'Distribution failed'
+                : 'Distribution not executed';
   return typographicNormalize(
     `${prefix || 'YouTubeBooster Growth'} · ${lead} · ${paidCustomers} · ${et.date}`
   );
@@ -987,9 +1043,13 @@ function nextActions({ classified, nextFuture, reportYmd, dist }) {
   const needs = Number(d.needsApproval ?? d.crmBoard?.needsApproval ?? 0) || 0;
   const autoOn = isAcquisitionRunning(d);
 
-  if (d.automaticPauseReason) {
+  if (isDeliverabilitySafetyPaused(d)) {
     items.push(
       `AUTOMATIC ACQUISITION: SAFETY_PAUSED — ${d.automaticPauseReason}. Preserve pause until owner-authorized resume under existing bounce (<3%) / complaint (<0.1%) / unsubscribe (<2%) thresholds with unique-email rates. Do not clear suppressions.`
+    );
+  } else if (d.controlledRecoveryActive && autoOn) {
+    items.push(
+      `AUTOMATIC ACQUISITION: CONTROLLED_RECOVERY (step ${d.controlledRecoveryStep ?? 1}, max ${d.controlledRecoveryDailyCap ?? d.effectiveDailyCapacity ?? 2}/day; ceiling ${d.dailyLimit ?? 100}). Immediate stop on any new bounce/complaint/unsubscribe. Owner action required: NONE.`
     );
   } else if (autoOn) {
     items.push('AUTOMATIC ACQUISITION: RUNNING. Owner action required: NONE.');
@@ -1254,10 +1314,15 @@ export function composeGrowthReport(opts) {
   t.push('');
   t.push('DELIVERABILITY');
   t.push('--------------');
+  if (deliv.rolling30d) t.push(`Rolling 30d (enforcement): ${deliv.rolling30d}`);
+  if (deliv.lifetimeHistorical) t.push(`Lifetime (historical only): ${deliv.lifetimeHistorical}`);
   t.push(`Bounce rate: ${deliv.bounceRate}`);
   t.push(`Complaint rate: ${deliv.complaintRate}`);
   t.push(`Unsubscribe rate: ${deliv.unsubscribeRate}`);
   t.push(`Current daily limit: ${deliv.dailyLimit}`);
+  if (deliv.effectiveDailyCapacity != null) {
+    t.push(`Effective daily capacity: ${deliv.effectiveDailyCapacity}`);
+  }
   t.push(`Next ramp decision: ${deliv.nextRampDecision}`);
   t.push('');
   t.push('1) DECISION');
@@ -1337,7 +1402,7 @@ export function composeGrowthReport(opts) {
   );
   t.push(
     `CRM Approvals queue: ${
-      dist.automaticPauseReason
+      isDeliverabilitySafetyPaused(dist)
         ? `AUTOMATIC ACQUISITION: SAFETY_PAUSED — ${dist.automaticPauseReason}`
         : dist.controlledRecoveryActive
           ? `AUTOMATIC ACQUISITION: CONTROLLED_RECOVERY (step ${dist.controlledRecoveryStep ?? 1}, max ${dist.controlledRecoveryDailyCap ?? dist.effectiveDailyCapacity ?? 2}/day; configured ceiling ${dist.dailyLimit ?? 100})`
@@ -1398,6 +1463,15 @@ export function composeGrowthReport(opts) {
   t.push(`  EXPECTED TO ATTEMPT: ${pipelineMetric(pipe.expectedToAttempt, crmOk)}`);
   t.push(`  SENT LIFETIME (CRM): ${dist.lifetimeCrmSent ?? funnel.sent}`);
   t.push(`  DELIVERED: ${dist.deliveryTracking === 'NOT_TRACKED' ? 'NOT TRACKED' : funnel.delivered}`);
+  if (dist.messageCounters) {
+    const mc = dist.messageCounters;
+    t.push(`  UNIQUE CONTACTED RECIPIENTS: ${mc.uniqueContactedRecipients ?? 'n/a'}`);
+    t.push(`  INITIAL OUTREACH MESSAGES: ${mc.initialOutreachMessages ?? 'n/a'}`);
+    t.push(`  FOLLOW-UP MESSAGES: ${mc.followUpMessages ?? 'n/a'}`);
+    t.push(`  TOTAL SES-ACCEPTED MESSAGES: ${mc.totalSesAcceptedMessages ?? 'n/a'} (indexed ACQSESMSG: ${mc.indexedSesMessageRecords ?? 'n/a'})`);
+    t.push(`  CONFIRMED DELIVERY EVENTS: ${mc.confirmedDeliveryEvents ?? 'n/a'}`);
+    t.push(`  UNIQUE DELIVERED RECIPIENTS: ${mc.uniqueDeliveredRecipients ?? 'n/a'}`);
+  }
   t.push(`  Delivery tracking: ${dist.deliveryTracking || (dist.deliveryTelemetryAvailable ? 'TRACKED' : 'NOT_TRACKED')}`);
   t.push(`  CLICKED today: ${dist.clicks?.today ?? 'NOT TRACKED'}`);
   t.push(`  CLICKED 7d: ${dist.clicks?.last7Days ?? 'NOT TRACKED'}`);
@@ -1528,13 +1602,15 @@ export function composeGrowthReport(opts) {
   const distRows = [
     [
       'CRM Approvals queue',
-      dist.automaticPauseReason
+      isDeliverabilitySafetyPaused(dist)
         ? `AUTOMATIC ACQUISITION: SAFETY_PAUSED — ${dist.automaticPauseReason}`
-        : autoOnHtml
-          ? 'AUTOMATIC ACQUISITION: RUNNING — owner action NONE'
-          : Number(dist.needsApproval ?? 0) > 0
-            ? `ACTION REQUIRED — ${dist.needsApproval} need approval`
-            : 'No drafts waiting'
+        : dist.controlledRecoveryActive && autoOnHtml
+          ? `AUTOMATIC ACQUISITION: CONTROLLED_RECOVERY (step ${dist.controlledRecoveryStep ?? 1}, max ${dist.controlledRecoveryDailyCap ?? dist.effectiveDailyCapacity ?? 2}/day; ceiling ${dist.dailyLimit ?? 100})`
+          : autoOnHtml
+            ? 'AUTOMATIC ACQUISITION: RUNNING — owner action NONE'
+            : Number(dist.needsApproval ?? 0) > 0
+              ? `ACTION REQUIRED — ${dist.needsApproval} need approval`
+              : 'No drafts waiting'
     ],
     ...(autoOnHtml
       ? []
@@ -1596,6 +1672,14 @@ export function composeGrowthReport(opts) {
     ['COOK-001 BLOCKED BY OTHER (approved)', pipelineMetric(dist.pipeline?.blockedByOther, dist.crmSummaryOk)],
     ['COOK-001 SES ACCEPTED TODAY', String(dist.sesAcceptedThisRun ?? dist.cohort?.emailsSent ?? 0)],
     ['COOK-001 SENT LIFETIME (CRM)', String(dist.lifetimeCrmSent ?? dist.outreachFunnel?.sent ?? 0)],
+    ...(dist.messageCounters
+      ? [
+          [
+            'COOK-001 Reconciled messages',
+            `unique contacted ${dist.messageCounters.uniqueContactedRecipients ?? 'n/a'} · initial ${dist.messageCounters.initialOutreachMessages ?? 'n/a'} · follow-ups ${dist.messageCounters.followUpMessages ?? 'n/a'} · total SES accepted ${dist.messageCounters.totalSesAcceptedMessages ?? 'n/a'} · confirmed delivery events ${dist.messageCounters.confirmedDeliveryEvents ?? 'n/a'} · unique delivered ${dist.messageCounters.uniqueDeliveredRecipients ?? 'n/a'}`
+          ]
+        ]
+      : []),
     ['COOK-001 DELIVERED', dist.deliveryTracking === 'NOT_TRACKED' ? 'NOT TRACKED' : String(dist.outreachFunnel?.delivered ?? 'Unknown')],
     ['COOK-001 Delivery tracking', String(dist.deliveryTracking || 'NOT_TRACKED')],
     ['COOK-001 CLICKED today', String(dist.clicks?.today ?? 'NOT TRACKED')],
@@ -1612,24 +1696,29 @@ export function composeGrowthReport(opts) {
   const crmBoardHtml = (() => {
     const needs = Number(dist.needsApproval ?? 0) || 0;
     const autoOn = isAcquisitionRunning(dist);
-    const paused = Boolean(dist.automaticPauseReason);
-    const bg = paused ? '#fee2e2' : !autoOn && needs > 0 ? '#fef3c7' : '#ecfdf5';
-    const border = paused ? '#f87171' : !autoOn && needs > 0 ? '#f59e0b' : '#6ee7b7';
+    const paused = isDeliverabilitySafetyPaused(dist);
+    const recovery = dist.controlledRecoveryActive === true && autoOn && !paused;
+    const bg = paused ? '#fee2e2' : !autoOn && needs > 0 ? '#fef3c7' : recovery ? '#eff6ff' : '#ecfdf5';
+    const border = paused ? '#f87171' : !autoOn && needs > 0 ? '#f59e0b' : recovery ? '#60a5fa' : '#6ee7b7';
     const title = paused
       ? 'AUTOMATIC ACQUISITION: SAFETY_PAUSED'
-      : autoOn
-        ? 'AUTOMATIC ACQUISITION: RUNNING'
-        : needs > 0
-          ? 'MAX — ACTION REQUIRED'
-          : 'OWNER ACTION';
+      : recovery
+        ? `AUTOMATIC ACQUISITION: CONTROLLED_RECOVERY (STEP ${dist.controlledRecoveryStep ?? 1})`
+        : autoOn
+          ? 'AUTOMATIC ACQUISITION: RUNNING'
+          : needs > 0
+            ? 'MAX — ACTION REQUIRED'
+            : 'OWNER ACTION';
     const msg = paused
       ? String(dist.automaticPauseReason)
-      : autoOn
-        ? 'Owner action required: NONE'
-        : dist.crmActionMessage ||
-          (needs > 0
-            ? `${needs} outreach drafts waiting for approval.`
-            : 'No action required.');
+      : recovery
+        ? `Effective max ${dist.controlledRecoveryDailyCap ?? dist.effectiveDailyCapacity ?? 2}/day (configured ceiling ${dist.dailyLimit ?? 100}). Immediate stop on any new adverse event. Owner action required: NONE.`
+        : autoOn
+          ? 'Owner action required: NONE'
+          : dist.crmActionMessage ||
+            (needs > 0
+              ? `${needs} outreach drafts waiting for approval.`
+              : 'No action required.');
     const url = dist.approvalsUrl || 'https://youtubeboosterai.com/admin/acquisition/approvals';
     return `<div style="margin:0 0 20px;padding:16px 18px;background:${bg};border:1px solid ${border};border-radius:8px;">
       <div style="font-size:17px;font-weight:700;">${escapeHtml(title)}</div>
@@ -1728,7 +1817,9 @@ export function composeGrowthReport(opts) {
             </tr>
           </table>
           <h2 style="font-size:18px;margin:0 0 10px;">Deliverability</h2>
-          <p style="margin:0 0 16px;font-size:15px;">Bounce ${escapeHtml(deliv.bounceRate)} · Complaint ${escapeHtml(deliv.complaintRate)} · Unsubscribe ${escapeHtml(deliv.unsubscribeRate)} · Daily limit ${escapeHtml(String(deliv.dailyLimit))} · Next ramp: ${escapeHtml(deliv.nextRampDecision)}</p>
+          ${deliv.rolling30d ? `<p style="margin:0 0 6px;font-size:14px;"><strong>Rolling 30d (enforcement):</strong> ${escapeHtml(deliv.rolling30d)}</p>` : ''}
+          ${deliv.lifetimeHistorical ? `<p style="margin:0 0 6px;font-size:14px;color:#475569;"><strong>Lifetime (historical only):</strong> ${escapeHtml(deliv.lifetimeHistorical)}</p>` : ''}
+          <p style="margin:0 0 16px;font-size:15px;">Bounce ${escapeHtml(deliv.bounceRate)} · Complaint ${escapeHtml(deliv.complaintRate)} · Unsubscribe ${escapeHtml(deliv.unsubscribeRate)} · Daily limit ${escapeHtml(String(deliv.dailyLimit))}${deliv.effectiveDailyCapacity != null ? ` · Effective capacity ${escapeHtml(String(deliv.effectiveDailyCapacity))}` : ''} · Next ramp: ${escapeHtml(deliv.nextRampDecision)}</p>
           <h2 style="font-size:18px;margin:0 0 10px;">Decision</h2>
           <p style="margin:0;padding:16px 18px;background:#ecfdf5;border:1px solid #6ee7b7;border-radius:8px;font-size:16px;line-height:1.55;white-space:pre-wrap;">${escapeHtml(decision)}</p>
 

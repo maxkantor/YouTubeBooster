@@ -164,7 +164,9 @@ public static class AcqSendGuard
             LastSesMessageId = string.IsNullOrWhiteSpace(record.LastSesMessageId) ? sibling.LastSesMessageId : record.LastSesMessageId,
             FollowUpStep = Math.Max(record.FollowUpStep, sibling.FollowUpStep),
             NextFollowUpAt = record.NextFollowUpAt ?? sibling.NextFollowUpAt,
-            CohortRunId = record.CohortRunId ?? sibling.CohortRunId
+            CohortRunId = record.CohortRunId ?? sibling.CohortRunId,
+            FirstClickedAt = record.FirstClickedAt ?? sibling.FirstClickedAt,
+            DeliverabilityEventAt = record.DeliverabilityEventAt ?? sibling.DeliverabilityEventAt
         };
     }
 

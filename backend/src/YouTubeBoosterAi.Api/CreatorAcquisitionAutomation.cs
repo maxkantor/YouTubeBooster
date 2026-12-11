@@ -935,6 +935,14 @@ public sealed partial class CreatorAcquisitionService
     {
         var block = await GlobalSuppressionBlockAsync(record.PublicBusinessEmail, cancellationToken);
         if (block is null) return record;
+        DateTimeOffset? ledgerAt = null;
+        var normalized = AcqSendGuard.NormalizeEmail(record.PublicBusinessEmail);
+        if (!string.IsNullOrWhiteSpace(normalized))
+        {
+            var ledger = AcqSendGuard.ParseLedger(
+                await _store.GetCohortRunAsync("SYSTEM", AcqSendGuard.SuppressionLedgerRunId(normalized), cancellationToken));
+            ledgerAt = ledger?.At;
+        }
         return record with
         {
             SuppressionStatus = block == AcqSendGuard.ReasonGlobalUnsub ? "unsubscribed"
@@ -942,7 +950,8 @@ public sealed partial class CreatorAcquisitionService
                 : block == AcqSendGuard.ReasonGlobalComplaint ? "complained"
                 : "suppressed",
             OutreachStatus = block == AcqSendGuard.ReasonGlobalUnsub ? "unsubscribed" : record.OutreachStatus,
-            NextFollowUpAt = null
+            NextFollowUpAt = null,
+            DeliverabilityEventAt = record.DeliverabilityEventAt ?? ledgerAt
         };
     }
 

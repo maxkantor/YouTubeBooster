@@ -212,6 +212,16 @@ if (invokedAsCli) {
     const approvalsUrl =
       crmSummary.crmBoard?.approvalsUrl || 'https://youtubeboosterai.com/admin/acquisition/approvals';
     const automaticSending = crmSummary.automaticSending === true;
+    const crmDeliv = crmSummary.deliverability || base.deliverabilitySnapshot || null;
+    const controlledRecoveryActive = crmDeliv?.controlledRecoveryActive === true || base.controlledRecoveryActive === true;
+    const controlledRecoveryStep = crmDeliv?.controlledRecoveryStep ?? base.controlledRecoveryStep ?? null;
+    const controlledRecoveryDailyCap = Number(crmDeliv?.controlledRecoveryDailyCap ?? base.controlledRecoveryDailyCap ?? 0) || null;
+    const effectiveDailyCapacity =
+      crmDeliv?.effectiveDispatchCapacity != null
+        ? Number(crmDeliv.effectiveDispatchCapacity)
+        : base.effectiveDailyCapacity;
+    const fmtDelivPct = (v) =>
+      v == null || !Number.isFinite(Number(v)) ? 'n/a (INSUFFICIENT_SAMPLE)' : `${(Number(v) * 100).toFixed(2)}%`;
     distribution = {
       ...base,
       outreachFunnel: {
@@ -228,17 +238,49 @@ if (invokedAsCli) {
       sentLast7Days: crmSummary.sentLast7Days ?? base.sentLast7Days,
       dailyLimit: crmSummary.dailyLimit ?? base.dailyLimit,
       dailyRemaining: crmSummary.dailyRemaining ?? base.dailyRemaining,
+      dailyCapReached: crmSummary.dailyCapReached === true || base.dailyCapReached === true,
       crmSummaryOk: true,
       automaticSending,
       sendingMode: crmSummary.sendingMode || base.sendingMode,
       dryRun: crmSummary.dryRun === true,
-      automaticPauseReason: crmSummary.automaticPauseReason || base.automaticPauseReason || null,
+      automaticPauseReason: crmSummary.automaticPauseReason ?? null,
+      controlledRecoveryActive,
+      controlledRecoveryStep,
+      controlledRecoveryDailyCap,
+      effectiveDailyCapacity,
+      acquisitionMode: crmSummary.automaticPauseReason && /DELIVERABILITY|SAFETY/i.test(crmSummary.automaticPauseReason)
+        ? 'SAFETY_PAUSED'
+        : controlledRecoveryActive
+          ? 'CONTROLLED_RECOVERY'
+          : automaticSending
+            ? 'NORMAL_AUTOMATIC'
+            : 'PAUSED',
+      deliverabilitySnapshot: crmDeliv,
+      messageCounters: crmSummary.messageCounters || base.messageCounters || null,
+      deliverability: crmDeliv
+        ? {
+            ...(base.deliverability || {}),
+            measurementWindow: crmDeliv.measurementWindow || 'rolling_30d',
+            rolling30d: `${crmDeliv.uniqueContacted ?? 0} contacted; unsub ${crmDeliv.uniqueUnsubscribed ?? 0} (${fmtDelivPct(crmDeliv.unsubscribeRate)}); bounce ${crmDeliv.uniqueBounced ?? 0} (${fmtDelivPct(crmDeliv.bounceRate)}); complaint ${crmDeliv.uniqueComplaints ?? 0} (${fmtDelivPct(crmDeliv.complaintRate)}); status=${crmDeliv.acquisitionStatus || 'n/a'}`,
+            lifetimeHistorical: `${crmDeliv.lifetimeUniqueContacted ?? 0} contacted; unsub ${crmDeliv.lifetimeUniqueUnsubscribed ?? 0} (${fmtDelivPct(crmDeliv.lifetimeUnsubscribeRate)}); bounce ${crmDeliv.lifetimeUniqueBounced ?? 0} (${fmtDelivPct(crmDeliv.lifetimeBounceRate)}); complaint ${crmDeliv.lifetimeUniqueComplaints ?? 0}`,
+            bounceRate: fmtDelivPct(crmDeliv.bounceRate),
+            complaintRate: fmtDelivPct(crmDeliv.complaintRate),
+            unsubscribeRate: fmtDelivPct(crmDeliv.unsubscribeRate),
+            dailyLimit: crmSummary.dailyLimit ?? base.dailyLimit ?? 100,
+            effectiveDailyCapacity: effectiveDailyCapacity ?? (crmSummary.dailyLimit ?? 100),
+            nextRampDecision: controlledRecoveryActive
+              ? `CONTROLLED_RECOVERY step ${controlledRecoveryStep ?? 1} — effective max ${controlledRecoveryDailyCap ?? effectiveDailyCapacity ?? 2}/day (configured ceiling ${crmSummary.dailyLimit ?? 100}); immediate stop on any new bounce/complaint/unsub`
+              : base.deliverability?.nextRampDecision
+          }
+        : base.deliverability,
       sesRemaining: crmSummary.sesRemaining ?? base.sesRemaining,
       crmActionRequired: automaticSending ? false : needsApproval > 0,
       crmActionMessage: automaticSending
         ? crmSummary.automaticPauseReason
           ? `AUTOMATIC SENDING PAUSED — ${crmSummary.automaticPauseReason}`
-          : 'AUTOMATIC ACQUISITION: RUNNING'
+          : controlledRecoveryActive
+            ? `AUTOMATIC ACQUISITION: CONTROLLED_RECOVERY (step ${controlledRecoveryStep ?? 1}, max ${controlledRecoveryDailyCap ?? effectiveDailyCapacity ?? 2}/day)`
+            : 'AUTOMATIC ACQUISITION: RUNNING'
         : needsApproval > 0
           ? `${needsApproval} outreach draft${needsApproval === 1 ? '' : 's'} waiting for approval.`
           : 'No action required.',

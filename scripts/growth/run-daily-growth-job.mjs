@@ -33,6 +33,7 @@ import {
 } from './lib/acq-skip-reasons.mjs';
 import { etDateParts, weekdayNameForYmd } from './lib/time.mjs';
 import { parseActiveExperiments } from './lib/experiment-report.mjs';
+import { sumEventsByName } from './lib/canonical-metrics.mjs';
 import { loadSsmSecretsIntoEnv } from './load-ssm-secrets-into-env.mjs';
 
 export { aggregateSkipReasons, dominantSkipReason, resolveAcquisitionSendingStatus };
@@ -176,7 +177,14 @@ function buildDistribution(sendData, todayYmd, opts, snapshot) {
   const funnel = sendData.funnel || {};
   const cf = sendData.cohortFunnel || {};
   const crm = sendData.crmSummary || sendData.summary || {};
-  const m7 = snapshot?.explicit7d || snapshot?.windows?.['7d']?.metrics || {};
+  const w7 = snapshot?.windows?.['7d'] || null;
+  const m7 =
+    snapshot?.explicit7d ||
+    w7?.metrics ||
+    w7?.canonicalEvents ||
+    w7?.ga4ExplicitEvents ||
+    (w7?.ga4 ? sumEventsByName(w7.ga4) : null) ||
+    {};
   const metricNum = (...keys) => {
     for (const k of keys) {
       const v = m7?.[k];
@@ -333,6 +341,8 @@ function buildDistribution(sendData, todayYmd, opts, snapshot) {
       ? 0
       : Number(crm.dailyRemaining ?? Math.max(0, effectiveCapacity - (crm.sentToday || 0))) || 0,
     crmSummaryOk: crm.ok !== false && (sendData.crmSummary || crm.dailyLimit != null),
+    deliverabilitySnapshot: crmDeliv || null,
+    messageCounters: crm.messageCounters || null,
     outreachFunnel: {
       drafted: funnel.drafted ?? crm.draftsGenerated ?? 0,
       approved: funnel.approved ?? 0,
@@ -356,8 +366,12 @@ function buildDistribution(sendData, todayYmd, opts, snapshot) {
       verifiedRevenue: 0,
       sameCohortTracking: 'crm_prospect_status',
       dailyLimit: dailyLimit,
-      nextRamp: deliverabilityPaused ? 'held — deliverability pause' : 'n/a — saved DailyLimit is a maximum',
-      rampBlockReason: rampBlockReason || (deliverabilityPaused ? 'bounce_rate' : null)
+      nextRamp: deliverabilityPaused
+        ? 'held — deliverability pause'
+        : controlledRecoveryActive
+          ? `CONTROLLED_RECOVERY step ${crmDeliv?.controlledRecoveryStep ?? 1} (max ${effectiveCapacity}/day)`
+          : 'n/a — saved DailyLimit is a maximum',
+      rampBlockReason: rampBlockReason || (deliverabilityPaused ? 'deliverability_pause' : null)
     },
     deliverability: {
       measurementWindow: crmDeliv?.measurementWindow || 'rolling_30d',

@@ -34,6 +34,7 @@ export function normalizeSkipReason(raw) {
     approval_cap: 'NOT_APPROVED',
     approval_invalidated: 'NOT_APPROVED',
     daily_limit_reached: 'DAILY_LIMIT_REACHED',
+    recovery_daily_cap_reached: 'DAILY_LIMIT_REACHED',
     marketing_sending_disabled: 'MISSING_CONFIG',
     postal_address_missing: 'MISSING_CONFIG',
     from_email_unconfigured: 'MISSING_CONFIG',

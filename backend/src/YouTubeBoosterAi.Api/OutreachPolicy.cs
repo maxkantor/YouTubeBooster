@@ -208,22 +208,43 @@ public static class OutreachPolicy
             var status = (p.SuppressionStatus ?? "none").Trim().ToLowerInvariant();
             var contactedAt = p.LastContactedAt;
             var adverseAt = ResolveAdverseEventAt(p);
+            DateTimeOffset? explicitAdverseAt = IsAdverseSuppression(status) ? p.DeliverabilityEventAt : null;
 
             if (!byIdentity.TryGetValue(key, out var existing))
             {
-                byIdentity[key] = new AcqIdentityDelivery(key, status, contactedAt, adverseAt);
+                byIdentity[key] = new AcqIdentityDelivery(key, status, contactedAt, adverseAt, explicitAdverseAt);
                 continue;
             }
 
             var nextStatus = WorseSuppression(existing.Status, status);
             var nextContact = MaxDate(existing.ContactedAt, contactedAt);
             DateTimeOffset? nextAdverse = existing.AdverseEventAt;
+            DateTimeOffset? nextExplicit = existing.ExplicitAdverseEventAt;
             if (IsAdverseSuppression(status))
+            {
                 nextAdverse = MinDate(existing.AdverseEventAt, adverseAt) ?? adverseAt ?? existing.AdverseEventAt;
-            byIdentity[key] = new AcqIdentityDelivery(key, nextStatus, nextContact, nextAdverse);
+                nextExplicit = MinDate(existing.ExplicitAdverseEventAt, explicitAdverseAt) ?? explicitAdverseAt ?? existing.ExplicitAdverseEventAt;
+            }
+            byIdentity[key] = new AcqIdentityDelivery(key, nextStatus, nextContact, nextAdverse, nextExplicit);
         }
 
         return byIdentity;
+    }
+
+    /// <summary>
+    /// Capture PII-free SHA-256 baseline of already-suppressed recipient identities at recovery authorization.
+    /// Prevents pre-existing historical adverse records from repeatedly re-triggering recovery stops.
+    /// </summary>
+    public static Dictionary<string, string> CaptureBaselineAdverseStatuses(
+        IEnumerable<AcqProspectRecord> prospects)
+    {
+        var baseline = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, row) in AggregateIdentities(prospects))
+        {
+            if (!IsAdverseSuppression(row.Status)) continue;
+            baseline[AcqIds.Sha256Hex(key)] = row.Status;
+        }
+        return baseline;
     }
 
     static DateTimeOffset? MaxDate(DateTimeOffset? a, DateTimeOffset? b) =>
@@ -312,6 +333,7 @@ public static class OutreachPolicy
             "approval_cap" => "MANUAL_APPROVAL_REQUIRED",
             "approval_invalidated" => "MANUAL_APPROVAL_REQUIRED",
             "daily_limit_reached" => "DAILY_LIMIT_REACHED",
+            "recovery_daily_cap_reached" => "DAILY_LIMIT_REACHED",
             "dry_run" => "DRY_RUN",
             "campaign_disabled" => "CAMPAIGN_DISABLED",
             "no_public_email_found" => "NO_PUBLIC_EMAIL_FOUND",
@@ -361,23 +383,70 @@ public static class OutreachPolicy
 
     /// <summary>
     /// During controlled recovery, monitor individual adverse events even when sample &lt; MinSendsForRate.
-    /// Any new complaint, hard bounce, or unsubscribe at or after AuthorizedAt stops the ramp immediately.
+    /// Any genuine new complaint, hard bounce, or unsubscribe at or after AuthorizedAt stops the ramp immediately.
+    /// Pre-existing historical adverse identities (already suppressed before AuthorizedAt, or aged out with
+    /// non-deliverability UpdatedAt touches) do NOT re-terminate an authorized recovery.
     /// </summary>
     public static string? FindNewRecoveryAdverseEvent(
         IEnumerable<AcqProspectRecord> prospects,
-        DateTimeOffset authorizedAtUtc)
+        DateTimeOffset authorizedAtUtc,
+        IReadOnlyDictionary<string, string>? baselineAdverseStatuses = null)
     {
         var hasBounce = false;
         var hasUnsub = false;
-        foreach (var p in prospects)
+        foreach (var (key, row) in AggregateIdentities(prospects))
         {
-            var status = (p.SuppressionStatus ?? "none").Trim().ToLowerInvariant();
-            if (!IsAdverseSuppression(status)) continue;
-            var eventAt = ResolveAdverseEventAt(p);
-            if (eventAt is null || eventAt.Value < authorizedAtUtc) continue;
-            if (status == "complained") return "complaint_rate";
-            if (status == "bounced") hasBounce = true;
-            if (status == "unsubscribed") hasUnsub = true;
+            if (!IsAdverseSuppression(row.Status)) continue;
+
+            // Check if this identity was already adversely suppressed at/above this severity before authorization.
+            var hashedKey = AcqIds.Sha256Hex(key);
+            string? baselineStatus = null;
+            if (baselineAdverseStatuses is not null
+                && !baselineAdverseStatuses.TryGetValue(hashedKey, out baselineStatus))
+            {
+                baselineAdverseStatuses.TryGetValue(key, out baselineStatus);
+            }
+
+            var wasBaselineAtSameOrHigher =
+                !string.IsNullOrWhiteSpace(baselineStatus)
+                && string.Equals(WorseSuppression(baselineStatus, row.Status), baselineStatus, StringComparison.Ordinal);
+
+            if (wasBaselineAtSameOrHigher
+                && (row.ContactedAt is null || row.ContactedAt.Value < authorizedAtUtc)
+                && (row.ExplicitAdverseEventAt is null || row.ExplicitAdverseEventAt.Value < authorizedAtUtc))
+            {
+                continue;
+            }
+
+            bool isNewAdverse;
+            if (row.ExplicitAdverseEventAt is DateTimeOffset explicitAt)
+            {
+                // Authoritative DeliverabilityEventAt recorded on bounce/complaint/unsubscribe.
+                isNewAdverse = explicitAt >= authorizedAtUtc;
+            }
+            else if (row.ContactedAt is DateTimeOffset contactedAt && contactedAt >= authorizedAtUtc)
+            {
+                // Contacted during recovery and now adversely suppressed -> always halt.
+                isNewAdverse = true;
+            }
+            else if (row.AdverseEventAt is DateTimeOffset fallbackAt && fallbackAt >= authorizedAtUtc)
+            {
+                // Legacy row without explicit DeliverabilityEventAt: guard against CRM metadata
+                // touches (inspect/draft/rescore) bumping UpdatedAt on >30d-old historical contacts.
+                var ancientPreRecoveryContact =
+                    row.ContactedAt is DateTimeOffset c
+                    && c < authorizedAtUtc.AddDays(-EnforcementWindowDays);
+                isNewAdverse = !ancientPreRecoveryContact;
+            }
+            else
+            {
+                isNewAdverse = false;
+            }
+
+            if (!isNewAdverse) continue;
+            if (row.Status == "complained") return "complaint_rate";
+            if (row.Status == "bounced") hasBounce = true;
+            if (row.Status == "unsubscribed") hasUnsub = true;
         }
         if (hasBounce) return "bounce_rate";
         if (hasUnsub) return "unsubscribe_rate";
@@ -412,7 +481,7 @@ public static class OutreachPolicy
     {
         if (!current.Active) return (current, false, null);
 
-        var newAdverse = FindNewRecoveryAdverseEvent(prospects, current.AuthorizedAt);
+        var newAdverse = FindNewRecoveryAdverseEvent(prospects, current.AuthorizedAt, current.BaselineAdverseStatuses);
         if (newAdverse is not null || rolling.Unhealthy)
         {
             var reason = newAdverse ?? rolling.Reason;
@@ -573,6 +642,67 @@ public static class OutreachPolicy
         return "COLLECTING";
     }
 
+    /// <summary>
+    /// Reconcile recipient-level counts vs message-level counts (initial + follow-ups + SES delivery events).
+    /// </summary>
+    public static AcqMessageCounters ComputeMessageCounters(
+        IEnumerable<AcqProspectRecord> prospects,
+        AcqSesLedgerCounts? ledger = null)
+    {
+        static bool IsDeliveredOrBeyond(string? s) =>
+            (s ?? "").Trim().ToLowerInvariant() is
+                "delivered" or "clicked" or "audit_started" or "audit_completed"
+                or "pricing_viewed" or "checkout_started" or "customer";
+
+        var contactedRows = 0;
+        var deliveredRows = 0;
+        var maxFollowUpByEmail = new Dictionary<string, int>(StringComparer.Ordinal);
+        var deliveredEmails = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var p in prospects)
+        {
+            var email = AcqSendGuard.NormalizeEmail(p.PublicBusinessEmail);
+            var key = email.Length > 0 ? email : ("id:" + (p.ProspectId ?? "").Trim());
+            if (key.Length == 0 || key == "id:") continue;
+
+            if (p.LastContactedAt is not null)
+            {
+                contactedRows++;
+                var step = Math.Max(0, p.FollowUpStep);
+                if (!maxFollowUpByEmail.TryGetValue(key, out var existing) || step > existing)
+                    maxFollowUpByEmail[key] = step;
+            }
+            if (IsDeliveredOrBeyond(p.OutreachStatus))
+            {
+                deliveredRows++;
+                deliveredEmails.Add(key);
+            }
+        }
+
+        var uniqueContacted = maxFollowUpByEmail.Count;
+        var uniqueDelivered = deliveredEmails.Count;
+        var initialMessages = uniqueContacted;
+        var followUpFromProspects = maxFollowUpByEmail.Values.Sum();
+        var followUpFromLedger = (ledger?.FollowUp1IdempotencyClaims ?? 0) + (ledger?.FollowUp2IdempotencyClaims ?? 0);
+        var followUpMessages = Math.Max(followUpFromProspects, followUpFromLedger);
+        var indexedSes = ledger?.SesMessageRecords ?? 0;
+        var totalSesAccepted = Math.Max(indexedSes, initialMessages + followUpMessages);
+        var confirmedDeliveries = ledger?.ConfirmedDeliveryEvents ?? 0;
+
+        return new AcqMessageCounters(
+            UniqueContactedRecipients: uniqueContacted,
+            ContactedProspectRows: contactedRows,
+            InitialOutreachMessages: initialMessages,
+            FollowUpMessages: followUpMessages,
+            TotalSesAcceptedMessages: totalSesAccepted,
+            IndexedSesMessageRecords: indexedSes,
+            ConfirmedDeliveryEvents: confirmedDeliveries,
+            UniqueDeliveredRecipients: uniqueDelivered,
+            DeliveredProspectRows: deliveredRows,
+            ConfirmedBounceEvents: ledger?.ConfirmedBounceEvents ?? 0,
+            ConfirmedComplaintEvents: ledger?.ConfirmedComplaintEvents ?? 0);
+    }
+
     private static string? FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
 }
@@ -594,7 +724,30 @@ public sealed record AcqIdentityDelivery(
     string Key,
     string Status,
     DateTimeOffset? ContactedAt,
-    DateTimeOffset? AdverseEventAt);
+    DateTimeOffset? AdverseEventAt,
+    DateTimeOffset? ExplicitAdverseEventAt = null);
+
+public sealed record AcqSesLedgerCounts(
+    int SesMessageRecords,
+    int ConfirmedDeliveryEvents,
+    int ConfirmedBounceEvents,
+    int ConfirmedComplaintEvents,
+    int InitialIdempotencyClaims = 0,
+    int FollowUp1IdempotencyClaims = 0,
+    int FollowUp2IdempotencyClaims = 0);
+
+public sealed record AcqMessageCounters(
+    int UniqueContactedRecipients,
+    int ContactedProspectRows,
+    int InitialOutreachMessages,
+    int FollowUpMessages,
+    int TotalSesAcceptedMessages,
+    int IndexedSesMessageRecords,
+    int ConfirmedDeliveryEvents,
+    int UniqueDeliveredRecipients,
+    int DeliveredProspectRows,
+    int ConfirmedBounceEvents = 0,
+    int ConfirmedComplaintEvents = 0);
 
 public sealed record AcqRampDecision(int CurrentStage, int NextStage, bool Advance, string Reason);
 
@@ -606,7 +759,8 @@ public sealed record AcqControlledRecoveryState(
     DateTimeOffset StepStartedAt,
     DateTimeOffset? LastAdvancedAt = null,
     string? StopReason = null,
-    DateTimeOffset? StoppedAt = null
+    DateTimeOffset? StoppedAt = null,
+    IReadOnlyDictionary<string, string>? BaselineAdverseStatuses = null
 );
 
 public sealed record AcqRampPersist(

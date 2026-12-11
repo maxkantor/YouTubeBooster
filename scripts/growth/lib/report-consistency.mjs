@@ -21,9 +21,12 @@ export function validateGrowthReportConsistency(input = {}) {
     dist.inventory?.readyToSend ?? dist.crmBoard?.readyToSend ?? dist.pipeline?.readyToSend ?? 0
   ) || 0;
   const pause = String(dist.automaticPauseReason || '');
-  const paused = Boolean(pause) || /unsubscribe_rate|bounce_rate|complaint_rate|SAFETY_PAUSED|DELIVERABILITY/i.test(
-    String(dist.cohort?.rampBlockReason || dist.deliverability?.nextRampDecision || '')
-  );
+  const isNonSafetyCapPause = /^(DAILY LIMIT REACHED|RECOVERY_DAILY_CAP_REACHED)$/i.test(pause.trim());
+  const paused =
+    (!isNonSafetyCapPause && Boolean(pause)) ||
+    /unsubscribe_rate|bounce_rate|complaint_rate|SAFETY_PAUSED|DELIVERABILITY/i.test(
+      String(dist.cohort?.rampBlockReason || dist.deliverability?.nextRampDecision || '')
+    );
   const decisionIn = String(input.decision || '');
   const notesIn = String(input.notes || '');
   const subjectIn = String(input.subject || '');
@@ -75,7 +78,7 @@ export function validateGrowthReportConsistency(input = {}) {
   const siteAudits = dist._siteWideAuditStarts7d;
   if (typeof siteAudits === 'number' && siteAudits > 0) {
     const act = String(dist.activations || '');
-    if (/site-wide 7d GA4:\s*0\b/i.test(act)) {
+    if (/site-wide 7d GA4(?: audit_starts)?:\s*0\b/i.test(act)) {
       errors.push(`activations shows site-wide GA4 audit starts 0 but metrics have ${siteAudits}`);
     }
   }

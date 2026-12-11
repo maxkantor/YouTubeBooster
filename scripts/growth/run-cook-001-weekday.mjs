@@ -212,11 +212,8 @@ for (const row of candidates) {
 let approval = null;
 let send = null;
 if (!args.dryRun) {
-  await adminJson(cookie, '/api/admin/crm/acquisition/campaign-flags', {
-    method: 'POST',
-    body: JSON.stringify({ campaign: 'COOK-001', sendingEnabled: true, complaintPause: false })
-  });
-
+  // Never attempt to clear complaintPause or mutate campaign flags from cron —
+  // deliverability safety pauses and controlled recovery are strictly owner-authorized.
   if (args.autoApprove && drafted.length) {
     const approve = await adminJson(cookie, '/api/admin/crm/acquisition/approvals', {
       method: 'POST',
@@ -374,6 +371,9 @@ console.log(
       automaticPauseReason: crmSummary.automaticPauseReason || null,
       sendingMode: crmSummary.sendingMode || null,
       acquisitionStatus: crmSummary.acquisitionStatus || null,
+      deliverability: crmSummary.deliverability || null,
+      messageCounters: crmSummary.messageCounters || null,
+      clicks: crmSummary.clicks || null,
       pipeline: crmSummary.pipeline || null,
       draftsGenerated: crmSummary.draftsGenerated ?? 0,
       sent: crmSummary.sent ?? 0,

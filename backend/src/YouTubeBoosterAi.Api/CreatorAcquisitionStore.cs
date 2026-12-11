@@ -36,6 +36,7 @@ public interface ICreatorAcquisitionStore
     Task SaveRampAsync(string campaign, AcqRampPersist ramp, CancellationToken cancellationToken);
     Task<AcqControlledRecoveryState?> GetControlledRecoveryAsync(string campaign, CancellationToken cancellationToken);
     Task SaveControlledRecoveryAsync(string campaign, AcqControlledRecoveryState recovery, CancellationToken cancellationToken);
+    Task<AcqSesLedgerCounts> GetSesLedgerCountsAsync(CancellationToken cancellationToken);
     Task SaveCohortRunAsync(string campaign, string runId, string json, CancellationToken cancellationToken);
     Task<string?> GetCohortRunAsync(string campaign, string runId, CancellationToken cancellationToken);
 }
@@ -237,6 +238,32 @@ public sealed class InMemoryCreatorAcquisitionStore : ICreatorAcquisitionStore
     {
         _recovery[campaign] = recovery;
         return Task.CompletedTask;
+    }
+
+    public Task<AcqSesLedgerCounts> GetSesLedgerCountsAsync(CancellationToken cancellationToken)
+    {
+        var delivered = 0;
+        var bounced = 0;
+        var complained = 0;
+        var init = 0;
+        var fu1 = 0;
+        var fu2 = 0;
+        foreach (var k in _idempotency.Keys)
+        {
+            if (k.StartsWith("ses:", StringComparison.OrdinalIgnoreCase))
+            {
+                if (k.EndsWith(":delivery", StringComparison.OrdinalIgnoreCase)) delivered++;
+                else if (k.EndsWith(":bounce", StringComparison.OrdinalIgnoreCase)) bounced++;
+                else if (k.EndsWith(":complaint", StringComparison.OrdinalIgnoreCase)) complained++;
+            }
+            else if (k.StartsWith("acq:initial:", StringComparison.OrdinalIgnoreCase) && !k.Contains(":ch:", StringComparison.OrdinalIgnoreCase))
+                init++;
+            else if (k.StartsWith("acq:fu1:", StringComparison.OrdinalIgnoreCase) && !k.Contains(":ch:", StringComparison.OrdinalIgnoreCase))
+                fu1++;
+            else if (k.StartsWith("acq:fu2:", StringComparison.OrdinalIgnoreCase) && !k.Contains(":ch:", StringComparison.OrdinalIgnoreCase))
+                fu2++;
+        }
+        return Task.FromResult(new AcqSesLedgerCounts(_bySesMessageId.Count, delivered, bounced, complained, init, fu1, fu2));
     }
 
     public Task SaveCohortRunAsync(string campaign, string runId, string json, CancellationToken cancellationToken)
@@ -741,6 +768,54 @@ public sealed class DynamoCreatorAcquisitionStore : ICreatorAcquisitionStore
                 ["updatedAt"] = S(DateTimeOffset.UtcNow.ToString("O"))
             }
         }, cancellationToken);
+    }
+
+    public async Task<AcqSesLedgerCounts> GetSesLedgerCountsAsync(CancellationToken cancellationToken)
+    {
+        var sesMsgs = 0;
+        var delivered = 0;
+        var bounced = 0;
+        var complained = 0;
+        var init = 0;
+        var fu1 = 0;
+        var fu2 = 0;
+        Dictionary<string, AttributeValue>? startKey = null;
+        do
+        {
+            var res = await _db.ScanAsync(new ScanRequest
+            {
+                TableName = Table,
+                FilterExpression = "begins_with(pk, :m) OR begins_with(pk, :s) OR begins_with(pk, :a)",
+                ExpressionAttributeValues = new Dictionary<string, AttributeValue>
+                {
+                    [":m"] = S("ACQSESMSG#"),
+                    [":s"] = S("ACQIDEMPOTENCY#ses:"),
+                    [":a"] = S("ACQIDEMPOTENCY#acq:")
+                },
+                ProjectionExpression = "pk",
+                ExclusiveStartKey = startKey
+            }, cancellationToken);
+            foreach (var item in res.Items)
+            {
+                var pk = item.GetValueOrDefault("pk")?.S ?? "";
+                if (pk.StartsWith("ACQSESMSG#", StringComparison.Ordinal))
+                    sesMsgs++;
+                else if (pk.StartsWith("ACQIDEMPOTENCY#ses:", StringComparison.Ordinal))
+                {
+                    if (pk.EndsWith(":delivery", StringComparison.OrdinalIgnoreCase)) delivered++;
+                    else if (pk.EndsWith(":bounce", StringComparison.OrdinalIgnoreCase)) bounced++;
+                    else if (pk.EndsWith(":complaint", StringComparison.OrdinalIgnoreCase)) complained++;
+                }
+                else if (pk.StartsWith("ACQIDEMPOTENCY#acq:initial:", StringComparison.Ordinal) && !pk.Contains(":ch:", StringComparison.OrdinalIgnoreCase))
+                    init++;
+                else if (pk.StartsWith("ACQIDEMPOTENCY#acq:fu1:", StringComparison.Ordinal) && !pk.Contains(":ch:", StringComparison.OrdinalIgnoreCase))
+                    fu1++;
+                else if (pk.StartsWith("ACQIDEMPOTENCY#acq:fu2:", StringComparison.Ordinal) && !pk.Contains(":ch:", StringComparison.OrdinalIgnoreCase))
+                    fu2++;
+            }
+            startKey = res.LastEvaluatedKey is { Count: > 0 } lek ? lek : null;
+        } while (startKey is not null);
+        return new AcqSesLedgerCounts(sesMsgs, delivered, bounced, complained, init, fu1, fu2);
     }
 
     public async Task SaveCohortRunAsync(string campaign, string runId, string json, CancellationToken cancellationToken)
