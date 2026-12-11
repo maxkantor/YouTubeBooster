@@ -42,6 +42,20 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-11 — CRM AWS CLI path + COOK-001 pause (SES 0)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (lock review). EXP-004 **Inconclusive** (pause blocks sends). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through **2026-12-10** ET: 0 checkout_started events, 0 verified product-attributed customers). |
+| Blocker removed | Growth CRM collectors used bare `aws` on PATH — wired `spawnAws` in `load-crm-acquisition.mjs` + `crm-entitlements.mjs` so Cloud Agent pods resolve `~/.local/bin/aws`. |
+| Distribution | **Not executed.** COOK-001 weekday path ran; **SES accepted this run: 0** (`health_stop:complaint_pause_latched`, `DELIVERABILITY_PAUSE`). Contact discovery: 2 attempts; 5 drafts refreshed (verified mailto). `needsApproval`: **0** — no invented named-send package. Owner: controlled recovery remains **PROPOSED** only (`docs/growth/CONTROLLED-RECOVERY-RAMP.md`). |
+| GA4 7d (events) | session_start **35** · audit_started **1** · audit_completed **1** · pricing_viewed **8** · checkout_started **0** (data-through **2026-12-10** ET). |
+| GA4 30d (events) | session_start **480** · audit_started **17** · audit_completed **13** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0** (Admin summary this run). |
+| Evaluation date | EXP-002 next: first verified customer or **2026-12-17**. EXP-004 next: after owner-authorized resume/recovery + new sends. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
