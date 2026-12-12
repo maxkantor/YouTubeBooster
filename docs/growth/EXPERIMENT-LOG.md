@@ -42,6 +42,21 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-12 — COOK-001 weekday run; ready inventory bottleneck (controlled recovery)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (eval due 2026-12-07). EXP-004 **Inconclusive**. EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **ready inventory → SES** (controlled recovery step 1 cap **2/day**; `readyToSend` **0**; 7 qualified unsent blocked `NOT_QUALIFIED`). |
+| Blocker removed | Cloud funnel collector CRM scan failed when `aws` was only under `~/.local/bin` — `crm-entitlements.mjs` + `load-crm-acquisition.mjs` now use `spawnAws`. |
+| Distribution | **Not executed** (SES accepted this run: **0**). **COOK-001** weekday path ran: discovery **4** attempts, **+1** draft, official mailto reprobe on **@thedefineddish** / **@lovelemonsfood** (already contacted). Stop: `CONTACT_DISCOVERY_NO_PROGRESS`. |
+| Exact owner action (non-blocking) | In Admin CRM, unblock **7** qualified+verified+never-contacted prospects stuck `NOT_QUALIFIED` (re-inspect / re-draft) so controlled-recovery dispatch can use **2/day** capacity; continue email discovery on **2** due creators. `needsApproval` **0** — no Approvals-queue block. |
+| GA4 7d (events, through **2026-12-11** ET) | session_start **33** · audit_started **1** · audit_completed **1** · pricing_viewed **8** · checkout_started **0**. |
+| GA4 30d (events) | session_start **154** · audit_started **17** · audit_completed **13** · pricing_viewed **42** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM (lifetime) | sent **60** · delivered **25** · clicked **1** · paid **0**. |
+| Evaluation date | EXP-002 next: **2026-12-17** or first verified customer. EXP-004: after inventory sends resume + outreach click or 30-send sample. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
