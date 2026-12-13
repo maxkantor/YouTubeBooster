@@ -42,6 +42,19 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-13 — COOK-001 inventory stall + EXP-002 due eval (cron)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (due eval through **2026-12-12** ET). EXP-004 **Inconclusive** (lifetime CRM clicked **1** / paid **0**). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **qualified inventory → SES** (CONTROLLED_RECOVERY step **1**, max **2**/day authorized **2026-12-11**; `readyToSend=0`; `qualifiedUnsent=6` blocked **NOT_QUALIFIED**; discovery **CONTACT_DISCOVERY_NO_PROGRESS**). |
+| Distribution | **Not executed** (SES accepted this run: **0**). Attempted automatic COOK-001 weekday path: **4** contact-discovery attempts, **0** public emails, stop=`CONTACT_DISCOVERY_NO_PROGRESS`. Lifetime CRM SENT: **60** (unchanged). |
+| GA4 7d (events, through **2026-12-12** ET) | session_start **40** · audit_started **1** · audit_completed **1** · pricing_viewed **7** · checkout_started **0**. |
+| GA4 30d (events) | session_start **155** · audit_started **17** · audit_completed **13** · pricing_viewed **40** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM needsApproval | **0** (no blocking named-send package). |
+| Evaluation date | EXP-002 next: first verified customer or **2026-12-20**. EXP-004 next: first outreach-attributed audit or **+10** new SES after sendable inventory returns. |
+
 ### 2026-11-27 — AWS CLI path fix + COOK-001 blocking approval (deliverability pause)
 
 | Field | Value |
