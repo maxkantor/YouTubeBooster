@@ -233,3 +233,61 @@ test('expired claiming TTL allows a new claim', () => {
   assert.equal(next.ok, true);
   assert.equal(next.claim.claimId, 'new');
 });
+
+test('SSM get failure fails closed (no duplicate send)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-report-ssm-fail-'));
+  const dedupe = createAdminReportDedupe({
+    ssmGet: () => {
+      const err = new Error('ssm_get_failed');
+      err.code = 'SSM_GET_FAILED';
+      throw err;
+    },
+    ssmPut: () => true,
+    localPath: (ymd) => path.join(dir, `sent-${ymd}.json`),
+    sleep: () => {},
+    claimSettleMs: 0
+  });
+  const claim = dedupe.tryClaimAdminReportSlot({ ymd: '2026-12-14', source: 'github-actions' });
+  assert.equal(claim.ok, false);
+  assert.equal(claim.ssmUnavailable, true);
+  assert.equal(claim.reason, 'ssm_unavailable');
+});
+
+test('SSM put failure fails closed (no cross-host winner without durable claim)', () => {
+  const store = mockStore();
+  const dir = store.dir;
+  let puts = 0;
+  const dedupe = createAdminReportDedupe({
+    ssmGet: () => null,
+    ssmPut: () => {
+      puts += 1;
+      return false;
+    },
+    localPath: (ymd) => path.join(dir, `putfail-${ymd}.json`),
+    sleep: () => {},
+    claimSettleMs: 0
+  });
+  const claim = dedupe.tryClaimAdminReportSlot({ ymd: '2026-12-14', source: 'github-actions', claimId: 'c1' });
+  assert.equal(claim.ok, false);
+  assert.equal(claim.ssmUnavailable, true);
+  assert.equal(claim.reason, 'ssm_put_failed');
+  assert.ok(puts >= 1);
+});
+
+test('active sent marker from overnight GitHub blocks morning Cursor claim', () => {
+  const store = mockStore({
+    ymd: '2026-12-14',
+    status: 'sent',
+    messageId: '010001a-overnight-gh',
+    source: 'github-actions',
+    sentAt: '2026-12-14T05:58:10.399Z'
+  });
+  const morning = store.dedupe.tryClaimAdminReportSlot({
+    ymd: '2026-12-14',
+    source: 'compose-and-send',
+    claimId: 'cursor-morning'
+  });
+  assert.equal(morning.ok, false);
+  assert.equal(morning.alreadySent, true);
+  assert.equal(morning.record.messageId, '010001a-overnight-gh');
+});

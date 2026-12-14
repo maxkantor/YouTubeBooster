@@ -31,7 +31,7 @@ import {
   dominantSkipReason,
   resolveAcquisitionSendingStatus
 } from './lib/acq-skip-reasons.mjs';
-import { etDateParts, weekdayNameForYmd } from './lib/time.mjs';
+import { etDateParts, etHour, isGithubAdminReportBackupWindowEt, weekdayNameForYmd } from './lib/time.mjs';
 import { parseActiveExperiments } from './lib/experiment-report.mjs';
 import { sumEventsByName } from './lib/canonical-metrics.mjs';
 import { loadSsmSecretsIntoEnv } from './load-ssm-secrets-into-env.mjs';
@@ -480,16 +480,38 @@ async function main() {
 
   fs.mkdirSync(LOG_DIR, { recursive: true });
 
+  // GitHub Actions is BACKUP only. Delayed GH crons often wake overnight; refuse Admin email
+  // outside the ET backup window so Cursor's morning send is not raced / duplicated.
+  const fromGithubActions = process.env.GITHUB_ACTIONS === 'true' || process.env.GROWTH_REPORT_SOURCE === 'github-actions';
+  if (fromGithubActions && !opts.forceEmail && !opts.dryRun) {
+    const hourEt = etHour(now);
+    if (!isGithubAdminReportBackupWindowEt(now)) {
+      log(
+        `Skipping: GitHub Actions backup outside Admin-report ET window ` +
+          `(hourEt=${hourEt}; allow 09–21). Delayed overnight slots must not email. ` +
+          `Cursor Automation remains primary; next in-window GH slot or Windows 08:30 is backup.`
+      );
+      process.exit(0);
+    }
+  }
+
   // Claim today's Admin report slot early (before COOK-001 / snapshot) so Cursor + GHA + Windows
-  // cannot both deliver scheduled emails. --force / --force-email remain for authorized diagnostics.
+  // cannot both deliver scheduled emails. Only --force-email bypasses claim (not --force).
   let heldClaimId = null;
   if (!opts.dryRun) {
     const claim = tryClaimAdminReportSlot({
       ymd: todayYmd,
       source: process.env.GROWTH_REPORT_SOURCE || 'run-daily-growth-job',
-      force: opts.forceEmail === true || opts.force === true
+      force: opts.forceEmail === true
     });
     if (!claim.ok) {
+      if (claim.ssmUnavailable) {
+        log(
+          `Skipping: SSM Admin-report claim unavailable (${claim.reason || 'ssm_error'}). ` +
+            `Fail closed to prevent duplicate email.`
+        );
+        process.exit(0);
+      }
       log(
         `Skipping: Admin growth report already sent/claimed for ${todayYmd} ` +
           `(${claim.source}; messageId=${claim.record?.messageId || 'n/a'}; status=${claim.record?.status || 'n/a'}). No second email.`

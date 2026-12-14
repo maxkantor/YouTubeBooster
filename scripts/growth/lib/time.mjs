@@ -32,6 +32,31 @@ export function etDateParts(input = new Date()) {
 }
 
 /**
+ * Hour of day (0–23) in America/New_York.
+ * @param {Date|string|number} [input]
+ */
+export function etHour(input = new Date()) {
+  const d = toDate(input);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: REPORT_TZ,
+    hour: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(d);
+  return Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+}
+
+/**
+ * GitHub Actions Admin-report backup window (ET).
+ * Cursor primary runs ~07:00 ET; GH must not email overnight when delayed crons land.
+ * Allow 09:00–21:59 ET inclusive.
+ * @param {Date|string|number} [input]
+ */
+export function isGithubAdminReportBackupWindowEt(input = new Date()) {
+  const h = etHour(input);
+  return h >= 9 && h <= 21;
+}
+
+/**
  * Weekday name for a calendar date (YYYY-MM-DD) interpreted as noon ET
  * so DST edges do not flip the weekday.
  * @param {string} ymd

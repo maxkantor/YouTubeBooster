@@ -2,12 +2,13 @@ name: YouTubeBooster Daily Growth Automation
 
 on:
   schedule:
-    # 3 daily cloud slots (UTC), every day including weekends.
-    # Rough ET (DST ±1h): ~8 AM, ~11 AM, ~2 PM. Primary = Cursor; Windows Task = local backup.
-    # SSM last-admin-report dedupes Admin email the same ET day.
-    - cron: '0 13 * * *'
-    - cron: '0 16 * * *'
-    - cron: '0 19 * * *'
+    # Cloud BACKUP after Cursor Automation (~07:00 ET). GitHub cron is UTC-fixed and often
+    # delayed hours — do NOT schedule near Cursor's morning window (old 13/16/19 UTC slots
+    # were landing ~midnight–3 AM ET and double-posting before Cursor).
+    # 15:00 UTC ≈ 10 AM ET (EST) / 11 AM ET (EDT); 20:00 UTC ≈ 3 PM ET / 4 PM ET.
+    # Job also refuses Admin email outside the ET backup window (see run-daily-growth-job.mjs).
+    - cron: '0 15 * * *'
+    - cron: '0 20 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -34,6 +35,7 @@ jobs:
 
     env:
       HAS_AWS_KEYS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
+      GROWTH_REPORT_SOURCE: github-actions
 
     steps:
       - name: Check out repository
@@ -72,8 +74,11 @@ jobs:
         run: |
           ARGS=""
           if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          # --force = outreach/weekend only; NEVER pass --force-email on scheduled backups
           if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
-          if [ -n "${{ inputs.max_sends }}" ]; then ARGS="$ARGS --max ${{ inputs.max_sends }}"; fi
+          if [ -n "${{ inputs.max_sends }}" ] && [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            ARGS="$ARGS --max ${{ inputs.max_sends }}"
+          fi
           node scripts/growth/run-daily-growth-job.mjs $ARGS
 
       - name: Upload run logs

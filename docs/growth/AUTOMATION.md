@@ -1,10 +1,10 @@
 # Cursor Automation — YouTubeBooster Daily Paid Customer Growth
 
 **Name:** YouTubeBooster daily paid growth  
-**Schedule (primary):** Daily target **8:00 AM America/New_York** (Cursor Automation — keep Active; prefer daily including weekends).  
+**Schedule (primary):** Daily target **7:00 AM America/New_York** (Cursor Automation — keep Active; prefer daily including weekends).  
 **Schedule (backup):** **Every day** **8:30 AM** local Windows Task `YouTubeBooster Daily Growth` via `scripts/growth/setup-daily-growth-task.ps1` (Admin email + COOK-001; weekends included).  
-**Schedule (cloud backup):** **Every day** **3 slots** via GitHub Actions `.github/workflows/daily-growth.yml` (`13/16/19` UTC ≈ 8 AM / 11 AM / 2 PM Eastern).  
-**Dedupe:** SSM `/youtubebooster/growth/last-admin-report` so Cursor + Windows + Actions never send two Admin emails the same ET day.  
+**Schedule (cloud backup):** **Every day** **2 late slots** via GitHub Actions `.github/workflows/daily-growth.yml` (`15:00` + `20:00` UTC ≈ 10 AM / 3 PM Eastern). Runs outside **09:00–21:59 ET** skip Admin email (blocks delayed overnight GH posts).  
+**Dedupe:** SSM `/youtubebooster/growth/last-admin-report` so Cursor + Windows + Actions never send two Admin emails the same ET day (SSM read/write failures fail closed).  
 **Repo:** `maxkantor/YouTubeBooster` · branch `main`  
 **Notify:** Full Admin email after every run → `scripts/growth/compose-and-send-growth-email.mjs`  
 **North star:** verified external paying customers (product Stripe only)  

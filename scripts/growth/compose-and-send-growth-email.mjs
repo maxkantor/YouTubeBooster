@@ -152,10 +152,13 @@ if (invokedAsCli) {
         JSON.stringify({
           ok: true,
           skipped: true,
-          reason: 'admin_report_already_sent_today',
+          reason: claim.ssmUnavailable
+            ? claim.reason || 'ssm_unavailable'
+            : 'admin_report_already_sent_today',
           ymd: todayYmd,
-          prior: claim.record,
-          source: claim.source
+          prior: claim.record || null,
+          source: claim.source || null,
+          ssmUnavailable: claim.ssmUnavailable === true
         })
       );
       process.exit(0);

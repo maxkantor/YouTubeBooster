@@ -53,13 +53,26 @@ function defaultSsmGet() {
     ],
     { encoding: 'utf8' }
   );
-  if (r.status !== 0) return null;
+  if (r.status !== 0) {
+    // Fail closed for scheduled runners: missing read must not look like "never sent".
+    const err = new Error(`ssm_get_failed:${ADMIN_REPORT_SSM_NAME}`);
+    err.code = 'SSM_GET_FAILED';
+    throw err;
+  }
   const raw = (r.stdout || '').trim();
   if (!raw || raw === 'None') return null;
   try {
     return JSON.parse(raw);
   } catch {
     return { ymd: raw };
+  }
+}
+
+function safeSsmGet(ssmGet) {
+  try {
+    return { ok: true, record: ssmGet() };
+  } catch (err) {
+    return { ok: false, record: null, error: err };
   }
 }
 
@@ -143,7 +156,9 @@ export function createAdminReportDedupe(deps = {}) {
   }
 
   function readShared(ymd) {
-    const ssm = ssmGet();
+    const got = safeSsmGet(ssmGet);
+    if (!got.ok) return { record: null, source: null, ssmError: true, error: got.error };
+    const ssm = got.record;
     if (ssm?.ymd === ymd) return { record: ssm, source: 'ssm' };
     const local = readLocal(ymd);
     if (local?.ymd === ymd) return { record: local, source: 'local' };
@@ -151,7 +166,11 @@ export function createAdminReportDedupe(deps = {}) {
   }
 
   function getAdminReportSentToday(ymdEt = etDateParts().ymd) {
-    const ssm = ssmGet();
+    const got = safeSsmGet(ssmGet);
+    if (!got.ok) {
+      return { alreadySent: false, record: null, source: null, ssmError: true, error: got.error };
+    }
+    const ssm = got.record;
     if (isActiveClaim(ssm, ymdEt, now())) {
       return { alreadySent: true, record: ssm, source: 'ssm' };
     }
@@ -197,6 +216,16 @@ export function createAdminReportDedupe(deps = {}) {
     }
 
     const shared = readShared(ymd);
+    // Fail closed: if SSM cannot be read, do not send a second Admin email.
+    if (shared.ssmError) {
+      return {
+        ok: false,
+        alreadySent: false,
+        ssmUnavailable: true,
+        reason: 'ssm_unavailable',
+        error: shared.error
+      };
+    }
     const cur = shared.record;
 
     // Resume: parent job claimed, child compose-and-send continues with same claimId.
@@ -223,10 +252,24 @@ export function createAdminReportDedupe(deps = {}) {
     };
     writeLocal(ymd, claim);
     const ssmOk = putWithRetries(claim);
+    if (!ssmOk) {
+      // Cross-host dedupe requires SSM. Do not proceed as a winner without a durable claim.
+      return {
+        ok: false,
+        alreadySent: false,
+        ssmUnavailable: true,
+        reason: 'ssm_put_failed',
+        claim: { ...claim, ssmOk: false }
+      };
+    }
 
     // Settle + re-read so a concurrent last-write cannot leave two winners.
-    if (ssmOk && claimSettleMs > 0) sleep(claimSettleMs);
-    const after = ssmGet();
+    if (claimSettleMs > 0) sleep(claimSettleMs);
+    const afterGot = safeSsmGet(ssmGet);
+    if (!afterGot.ok) {
+      return { ok: false, alreadySent: false, ssmUnavailable: true, reason: 'ssm_reread_failed' };
+    }
+    const after = afterGot.record;
     if (after?.ymd === ymd && (after.messageId || after.status === 'sent')) {
       writeLocal(ymd, after);
       return { ok: false, alreadySent: true, record: after, source: 'ssm' };
@@ -241,8 +284,7 @@ export function createAdminReportDedupe(deps = {}) {
       writeLocal(ymd, after);
       return { ok: false, alreadySent: true, record: after, source: 'ssm' };
     }
-    // If SSM put failed, local claiming still blocks same-host retries; cross-host relies on later mark.
-    return { ok: true, claim: { ...claim, ssmOk } };
+    return { ok: true, claim: { ...claim, ssmOk: true } };
   }
 
   /**
