@@ -42,6 +42,18 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-16 — COOK-001 inventory blocked + discover-extra (cron)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (next eval **2026-12-20**). EXP-004 **Inconclusive** (lifetime CRM clicked **1** / paid **0**). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **qualified inventory → SES** (CONTROLLED_RECOVERY step **2**, max **5**/day; `readyToSend=0`; `qualifiedUnsent=7` blocked **NOT_QUALIFIED**; discovery stop=`CONTACT_DISCOVERY_NO_PROGRESS`). |
+| Distribution | **Not executed** (SES accepted this run: **0**). COOK-001 weekday path ×2 + `discover-creator-prospects-extra` (**10** probes) + CRM sync; **5** drafts staged; stop=`CONTACT_DISCOVERY_NO_PROGRESS`. Lifetime CRM SENT: **64** (unchanged). |
+| GA4 7d (events, through **2026-12-15** ET) | session_start **54** · audit_started **1** · audit_completed **1** · pricing_viewed **9** · checkout_started **0**. |
+| GA4 30d (events) | session_start **159** · audit_started **14** · audit_completed **12** · pricing_viewed **39** · checkout_started **3**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM needsApproval | **0** (no blocking named-send package). |
+
 ### 2026-12-13 — COOK-001 inventory stall + EXP-002 due eval (cron)
 
 | Field | Value |
