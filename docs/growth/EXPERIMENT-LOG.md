@@ -42,6 +42,18 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-18 — COOK-001 inventory blocked + EXP-002 pre-eval (cron)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (next eval **2026-12-20** ET). EXP-004 **Inconclusive** (lifetime CRM clicked **1** / paid **0**). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **qualified inventory → SES** (CONTROLLED_RECOVERY step **2**, max **5**/day; `readyToSend=0`; `qualifiedUnsent=7` blocked **NOT_QUALIFIED**; discovery **CONTACT_DISCOVERY_NO_PROGRESS**; `ramp_disabled`). |
+| Distribution | **Not executed** (SES accepted this run: **0**). Weekday path: contactDiscovery **2**, invalidEmails **2**, stop=`CONTACT_DISCOVERY_NO_PROGRESS`. Lifetime CRM SENT: **64** (unchanged). `needsApproval` **0**. |
+| GA4 7d (events, through **2026-12-17** ET) | session_start **51** · audit_started **0** · audit_completed **0** · pricing_viewed **12** · checkout_started **0**. |
+| GA4 30d (events) | session_start **157** · audit_started **10** · audit_completed **10** · pricing_viewed **38** · checkout_started **1**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| Admin email | SES **2026-12-18T12:07:45Z** · subject controlled recovery step 2 · dedupe **2026-12-18** ET. |
+
 ### 2026-12-13 — COOK-001 inventory stall + EXP-002 due eval (cron)
 
 | Field | Value |
