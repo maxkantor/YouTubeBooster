@@ -42,6 +42,19 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-19 — COOK-001 SES distribution (cron)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 eval **not due** (next **2026-12-20** ET or first verified customer). EXP-004 **Keep** (collecting). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **checkout_started → verified payment** (7d through **2026-12-18** ET: checkout_started **0**, pricing_viewed **14**). Qualified unsent inventory **7** blocked **NOT_QUALIFIED**. |
+| Distribution | **Executed:** COOK-001 automatic weekday path — SES **accepted this run: 1** (`cohortRunId=COOK-001-2026-12-19`; CONTROLLED_RECOVERY step **2**, daily cap **5**). Contact discovery **2** attempts (**0** new public emails; **1** invalid). Lifetime CRM SES-accepted messages **124**; prospect rows **sent 64** (unchanged row count; **1** new accept today). |
+| GA4 7d (events, through **2026-12-18** ET) | session_start **46** · audit_started **0** · audit_completed **0** · pricing_viewed **14** · checkout_started **0**. |
+| GA4 30d (events) | session_start **159** · audit_started **10** · audit_completed **10** · pricing_viewed **40** · checkout_started **1**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM needsApproval | **0** (no blocking named-send package). **5** rediscovery drafts prepared for human review (automatic send does not require Approvals queue). |
+| Evaluation date | EXP-002: **2026-12-20** or first verified customer. EXP-004: first outreach-attributed audit or **+10** SES after sendable inventory returns. |
+
 ### 2026-12-13 — COOK-001 inventory stall + EXP-002 due eval (cron)
 
 | Field | Value |
