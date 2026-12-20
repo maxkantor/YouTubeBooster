@@ -5,7 +5,7 @@ Agents must append every experiment here. Do not delete history.
 ## Active
 
 - **EXP-001** — post-checkout guest activation — eval **2026-08-17 Inconclusive**; **2026-08-19** growth report now reads `ybai-purchases` + `ybai-users` entitlements (no PII). Still **0** verified product-attributed payments. Next eval on first verified checkout/payment or **2026-08-24**. Funnel stage: post-purchase activation
-- **EXP-002** — SEO/growth pages: above-the-fold channel form → `/demo` (**Keep** lock review 2026-08-31; low SEO landing traffic; treatment unchanged) — funnel stage: acquisition / SEO (**main** treatment)
+- **EXP-002** — SEO/growth pages: above-the-fold channel form → `/demo` (**Keep** eval **2026-12-20** ET; low SEO landing traffic; treatment unchanged) — funnel stage: acquisition / SEO (**main** treatment); next eval **2026-12-27** or first verified customer
 - **EXP-003** — `/youtube-channel-analyzer` — **reclassified nested** under EXP-002 (same Acquisition/SEO locked stage; page remains live; not independently collecting) — eval **2026-08-19** page-level only
 - **EXP-004** — mini-audit share + sample paid report — **Keep** lock review 2026-08-31 (0 COOK-001 clicks; still collecting). COOK-001 ramp **10→20→30**/day; hold at 10 until 3 healthy days and ≥30 sends.
 
@@ -41,6 +41,19 @@ Do **not** start another Acquisition/SEO landing or form CRO while EXP-002 or EX
 Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded separately from the date).
 
 ## Log
+
+### 2026-12-20 — EXP-002 due eval + COOK-001 inventory stall (cron)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (due eval **2026-12-20** ET). EXP-004 **Keep** (collecting). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **qualified inventory → SES** (7 `qualifiedUnsent` blocked **NOT_QUALIFIED**; `readyToSend=0`; discovery stop **CONTACT_DISCOVERY_NO_PROGRESS**). Site funnel: **checkout_started → verified payment** (7d through **2026-12-19** ET: checkout_started **0**, pricing_viewed **14**). |
+| Distribution | **Not executed** (SES accepted this run: **0**). COOK-001 automatic path: **2** contact-discovery attempts, **0** new public emails, **2** invalid; CONTROLLED_RECOVERY step **3** (max **10**/day). Lifetime CRM total SES-accepted messages **124**; prospect rows **sent 64**. |
+| GA4 7d (events, through **2026-12-19** ET) | session_start **39** · audit_started **0** · audit_completed **0** · pricing_viewed **14** · checkout_started **0**. |
+| GA4 30d (events) | session_start **156** · audit_started **9** · audit_completed **9** · pricing_viewed **39** · checkout_started **1**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM needsApproval | **0** (no blocking named-send package). |
+| Evaluation date | EXP-002 next: first verified customer or **2026-12-27**. EXP-004: first outreach-attributed audit or **+10** SES after sendable inventory returns. |
 
 ### 2026-12-19 — COOK-001 SES distribution (cron)
 
