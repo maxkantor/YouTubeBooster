@@ -14,6 +14,9 @@ const ROOT = path.join(__dirname, '../..');
 const API = process.env.YB_API_BASE || 'https://yri8sw6k1h.execute-api.us-east-1.amazonaws.com';
 const REGION = process.env.AWS_REGION || 'us-east-1';
 const MAX_DEFAULT = 100;
+/** API Gateway/Lambda often 503 above ~15 inspects per request. */
+const MIGRATE_RESCORE_LIMIT = 15;
+const MIGRATE_RESCORE_MAX_BATCHES = 8;
 
 const SKIP_HANDLES = new Set(['@sohlaandham', '@kelvinskitchen']);
 
@@ -134,12 +137,37 @@ if (!postal || postal.length < 10) {
 const cookie = await adminLogin();
 const summaryBefore = await adminJson(cookie, '/api/admin/crm/acquisition/summary');
 
+async function migrateRescoreBatched(sessionCookie) {
+  const batches = [];
+  for (let i = 0; i < MIGRATE_RESCORE_MAX_BATCHES; i++) {
+    let res = await adminJson(
+      sessionCookie,
+      `/api/admin/crm/acquisition/migrate-rescore?limit=${MIGRATE_RESCORE_LIMIT}`,
+      { method: 'POST' }
+    );
+    if (res.status === 503 || res.json?.message === 'Service Unavailable') {
+      await new Promise((r) => setTimeout(r, 2500));
+      res = await adminJson(
+        sessionCookie,
+        `/api/admin/crm/acquisition/migrate-rescore?limit=${Math.min(5, MIGRATE_RESCORE_LIMIT)}`,
+        { method: 'POST' }
+      );
+    }
+    batches.push({ status: res.status, ...res.json });
+    const inspected = Number(res.json?.inspected ?? 0) || 0;
+    if (!res.ok || inspected === 0) break;
+  }
+  return {
+    batches,
+    inspected: batches.reduce((n, b) => n + (Number(b.inspected) || 0), 0),
+    failed: batches.reduce((n, b) => n + (Number(b.failed) || 0), 0)
+  };
+}
+
 // Re-score / contact-research existing CRM prospects (preserves IDs).
 let migrate = null;
 if (!args.dryRun) {
-  migrate = await adminJson(cookie, `/api/admin/crm/acquisition/migrate-rescore?limit=${args.max}`, {
-    method: 'POST'
-  });
+  migrate = await migrateRescoreBatched(cookie);
 }
 
 const candidates = loadCsvCandidates();

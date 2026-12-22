@@ -42,6 +42,20 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-22 — migrate-rescore batching + COOK-001 (cron)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 eval **Keep** (due through **2026-12-21** ET). EXP-004 **Keep** (collecting). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **qualified inventory → SES** (10 `qualifiedUnsent`, all **NOT_QUALIFIED**; `readyNow=0`; discovery **CONTACT_DISCOVERY_NO_PROGRESS**). |
+| Blocker removed | Cloud cron called `migrate-rescore?limit=100`, causing recurring **503 Service Unavailable** so prospects were not re-scored before send. Runner now batches **15** inspects/request (max 8 batches) with 503 retry at limit **5**. |
+| Distribution | **Not executed** (SES accepted this run: **0**). COOK-001 automatic weekday path ran (CONTROLLED_RECOVERY step **3**; daily cap **10**). Migrate rescored **120** prospects across 8 batches; weekday-send stop=`CONTACT_DISCOVERY_NO_PROGRESS`. Lifetime CRM SES-accepted messages **124**; prospect rows **sent 64** (unchanged). |
+| GA4 7d (events, through **2026-12-21** ET) | session_start **28** · audit_started **0** · audit_completed **0** · pricing_viewed **9** · checkout_started **0**. |
+| GA4 30d (events) | session_start **150** · audit_started **9** · audit_completed **9** · pricing_viewed **35** · checkout_started **0**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM needsApproval | **0** (no blocking named-send package). |
+| Evaluation date | EXP-002 next: first verified customer or **2026-12-27**. EXP-004 next: first outreach-attributed audit or **+10** SES after sendable inventory returns. |
+
 ### 2026-12-19 — COOK-001 SES distribution (cron)
 
 | Field | Value |
