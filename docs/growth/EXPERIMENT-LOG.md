@@ -42,6 +42,20 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-23 — migrate-rescore cap + COOK-001 attempt (cron)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 eval **Keep** (due through **2026-12-22** ET). EXP-004 **Keep** (collecting; lifetime CRM clicked **1** / paid **0**). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **qualified unsent → SES** — **10** `qualifiedUnsent` blocked **NOT_QUALIFIED**; `readyToSend=0`; discovery **CONTACT_DISCOVERY_NO_PROGRESS**. |
+| Blocker removed | Cron **migrate-rescore** returned **503** when called with `limit=100` (Lambda timeout). Capped migrate batch to **15** in `run-cook-001-weekday.mjs`; ran **8×15** manual rescoring (**120** inspected, **0** failed). Installed **AWS CLI** on agent pod for SSM/CRM. |
+| Distribution | **Not executed** (SES accepted this run: **0**). COOK-001 automatic weekday path invoked; stop=`CONTACT_DISCOVERY_NO_PROGRESS`. Lifetime CRM total SES-accepted messages **124**; prospect rows **sent 64** (unchanged). |
+| GA4 7d (events, through **2026-12-22** ET) | session_start **24** · audit_started **0** · audit_completed **0** · pricing_viewed **9** · checkout_started **0**. |
+| GA4 30d (events) | session_start **150** · audit_started **9** · audit_completed **9** · pricing_viewed **34** · checkout_started **0**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM needsApproval | **0** (no blocking named-send package). |
+| Evaluation date | EXP-002 next: first verified customer or periodic lock review. EXP-004: first outreach-attributed audit or **+10** SES after sendable inventory returns. |
+
 ### 2026-12-19 — COOK-001 SES distribution (cron)
 
 | Field | Value |

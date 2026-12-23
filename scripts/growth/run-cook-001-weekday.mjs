@@ -137,7 +137,8 @@ const summaryBefore = await adminJson(cookie, '/api/admin/crm/acquisition/summar
 // Re-score / contact-research existing CRM prospects (preserves IDs).
 let migrate = null;
 if (!args.dryRun) {
-  migrate = await adminJson(cookie, `/api/admin/crm/acquisition/migrate-rescore?limit=${args.max}`, {
+  const migrateLimit = Math.min(15, args.max);
+  migrate = await adminJson(cookie, `/api/admin/crm/acquisition/migrate-rescore?limit=${migrateLimit}`, {
     method: 'POST'
   });
 }
