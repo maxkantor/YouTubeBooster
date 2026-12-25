@@ -42,6 +42,19 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-25 — COOK-001 inventory stall (cron)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (eval through **2026-12-24** ET). EXP-004 **Keep** (collecting). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **qualified inventory → SES** (`qualifiedUnsent=10` blocked **NOT_QUALIFIED**; `readyToSend=0`; weekday-send **CONTACT_DISCOVERY_NO_PROGRESS**). |
+| Distribution | **Not executed** (SES accepted this run: **0**). `migrate-rescore` limit=**15** (15 inspected, 2 contact-verified); first pass limit=100 returned **503**. Weekday-send: 2 contact-discovery attempts, 0 new public emails. Lifetime CRM total SES-accepted messages **125**; prospect rows **sent 64**. |
+| GA4 7d (events, through **2026-12-24** ET) | session_start **25** · audit_started **0** · audit_completed **0** · pricing_viewed **4** · checkout_started **0**. |
+| GA4 30d (events) | session_start **156** · audit_started **7** · audit_completed **7** · pricing_viewed **33** · checkout_started **0**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM needsApproval | **0** (no blocking named-send package). |
+| Evaluation date | EXP-002 next: first verified customer or periodic lock review. EXP-004: first outreach-attributed audit or inventory unblock. |
+
 ### 2026-12-24 — COOK-001 SES distribution + migrate-rescore (cron)
 
 | Field | Value |
