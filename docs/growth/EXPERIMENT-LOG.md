@@ -42,6 +42,19 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2026-12-27 — COOK-001 attempt + migrate-rescore cap (cron)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (SEO traffic low; treatment unchanged). EXP-004 **Keep** (0 outreach clicks this window). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **qualified inventory → SES** (`qualifiedUnsent=10` blocked **NOT_QUALIFIED**; `readyToSend=0`; weekday-send **CONTACT_DISCOVERY_NO_PROGRESS**). |
+| Blocker fix | Capped `migrate-rescore` batch to **15** in `run-cook-001-weekday.mjs` (limit **100** was returning **503** from API). This run: migrate **15** inspected, **5** contact-verified. |
+| Distribution | **Not executed** (SES accepted this run: **0**). COOK-001 automatic path invoked (`cohortRunId=COOK-001-2026-12-27`). Lifetime CRM total SES-accepted messages **125**; prospect rows **sent 64**. |
+| GA4 7d (events, through **2026-12-26** ET) | session_start **27** · audit_started **0** · audit_completed **0** · pricing_viewed **5** · checkout_started **0**. |
+| GA4 30d (events) | session_start **161** · audit_started **5** · audit_completed **5** · pricing_viewed **37** · checkout_started **0**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM needsApproval | **0** (no blocking named-send package). |
+
 ### 2026-12-24 — COOK-001 SES distribution + migrate-rescore (cron)
 
 | Field | Value |

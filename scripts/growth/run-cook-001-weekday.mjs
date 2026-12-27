@@ -135,9 +135,11 @@ const cookie = await adminLogin();
 const summaryBefore = await adminJson(cookie, '/api/admin/crm/acquisition/summary');
 
 // Re-score / contact-research existing CRM prospects (preserves IDs).
+// API Gateway/Lambda can 503 when limit is large; keep migrate batches small.
+const MIGRATE_RESCORE_LIMIT = 15;
 let migrate = null;
 if (!args.dryRun) {
-  migrate = await adminJson(cookie, `/api/admin/crm/acquisition/migrate-rescore?limit=${args.max}`, {
+  migrate = await adminJson(cookie, `/api/admin/crm/acquisition/migrate-rescore?limit=${MIGRATE_RESCORE_LIMIT}`, {
     method: 'POST'
   });
 }
