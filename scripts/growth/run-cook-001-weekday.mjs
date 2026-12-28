@@ -13,7 +13,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '../..');
 const API = process.env.YB_API_BASE || 'https://yri8sw6k1h.execute-api.us-east-1.amazonaws.com';
 const REGION = process.env.AWS_REGION || 'us-east-1';
-const MAX_DEFAULT = 100;
+// API Gateway/Lambda timeouts above ~15 rows return 503; full inventory still rescores over successive runs.
+const MAX_DEFAULT = 15;
 
 const SKIP_HANDLES = new Set(['@sohlaandham', '@kelvinskitchen']);
 
