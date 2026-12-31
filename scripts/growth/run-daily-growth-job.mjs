@@ -50,7 +50,7 @@ function parseArgs(argv) {
     force: false,
     skipEmail: false,
     forceEmail: false,
-    maxSends: 100
+    maxSends: 15
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -58,7 +58,7 @@ function parseArgs(argv) {
     else if (a === '--force') opts.force = true;
     else if (a === '--skip-email') opts.skipEmail = true;
     else if (a === '--force-email') opts.forceEmail = true;
-    else if (a === '--max') opts.maxSends = Math.max(1, Math.min(500, Number(argv[++i] || 100)));
+    else if (a === '--max') opts.maxSends = Math.max(1, Math.min(500, Number(argv[++i] || 15)));
   }
   return opts;
 }
