@@ -42,6 +42,18 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2027-01-01 — COOK-001 inventory stall (cron; New Year’s Day)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (periodic lock review through **2026-12-31** ET). EXP-004 **Keep** (64 lifetime CRM sends, 1 click, 0 paid). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **qualified inventory → SES** (`qualifiedUnsent=10` blocked **NOT_QUALIFIED**; `readyToSend=0`; discovery stop=`CONTACT_DISCOVERY_NO_PROGRESS`). |
+| Distribution | **Not executed** (SES accepted this run: **0**). Attempted automatic COOK-001 weekday path after **`migrate-rescore` limit=15** (15 inspected, 9 contact-verified); contact discovery **2** attempts, **0** public emails, **2** invalid. Lifetime CRM total SES-accepted messages **125**; prospect rows **sent 64** (unchanged). |
+| GA4 7d (events, through **2026-12-31** ET) | session_start **23** · audit_started **0** · audit_completed **0** · pricing_viewed **5** · checkout_started **0**. |
+| GA4 30d (events) | session_start **136** · audit_started **1** · audit_completed **1** · pricing_viewed **30** · checkout_started **0**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM needsApproval | **0** (no blocking named-send package). |
+
 ### 2026-12-24 — COOK-001 SES distribution + migrate-rescore (cron)
 
 | Field | Value |
