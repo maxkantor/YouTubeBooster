@@ -465,7 +465,17 @@ function composeAndSendEmail(snapshotPath, distPath, evalPath, notesPath, opts, 
   return res.status === 0;
 }
 
+function ensureAwsCli() {
+  const sh = path.join(__dirname, 'ensure-aws-cli.sh');
+  if (!fs.existsSync(sh)) return;
+  const res = spawnSync('bash', [sh], { encoding: 'utf8', cwd: ROOT });
+  if (res.status !== 0) {
+    log(`ensure-aws-cli.sh warning: ${(res.stderr || res.stdout || '').slice(0, 200)}`);
+  }
+}
+
 async function main() {
+  ensureAwsCli();
   const opts = parseArgs(process.argv.slice(2));
   const now = new Date();
   const et = etDateParts(now);
