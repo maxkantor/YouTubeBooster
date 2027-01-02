@@ -42,6 +42,19 @@ Weekday labels are derived from ISO dates in `America/New_York` (never hardcoded
 
 ## Log
 
+### 2027-01-02 — AWS CLI blocker fix + COOK-001 attempt (cron)
+
+| Field | Value |
+|-------|--------|
+| Status | Production health **OK**. EXP-002 **Keep** (evaluated through **2027-01-01** ET). EXP-004 **Keep** (collecting). EXP-001 **Inconclusive** (0 verified payments). |
+| Primary bottleneck | **qualified inventory → SES** (`qualifiedUnsent=10` blocked **NOT_QUALIFIED**; weekday path **CONTACT_DISCOVERY_NO_PROGRESS**). |
+| Blocker removed | Cloud Agent missing **AWS CLI** caused `postal_missing` / CRM `aws failed` — outreach could not start. Added `scripts/growth/ensure-aws-cli.sh` + hook in `run-daily-growth-job.mjs`; installed CLI on runner. |
+| Distribution | **Not executed** (SES accepted this run: **0**). Attempted COOK-001 after `migrate-rescore` limit **15** (15 inspected, 9 contact-verified). `cohortRunId=COOK-001-2027-01-02`; CONTROLLED_RECOVERY step **3**. Lifetime CRM total SES-accepted messages **125**; prospect rows **sent 64**. |
+| GA4 7d (events, through **2027-01-01** ET) | session_start **22** · audit_started **0** · audit_completed **0** · pricing_viewed **3** · checkout_started **0**. |
+| GA4 30d (events) | session_start **138** · audit_started **1** · audit_completed **1** · pricing_viewed **29** · checkout_started **0**. |
+| Verified customers | **0** (product-attributed Stripe). Verified revenue **$0**. New customers **this run**: **0**. |
+| CRM needsApproval | **0** (no blocking named-send package). |
+
 ### 2026-12-24 — COOK-001 SES distribution + migrate-rescore (cron)
 
 | Field | Value |
